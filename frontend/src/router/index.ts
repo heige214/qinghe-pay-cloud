@@ -8,6 +8,7 @@ import ReportView from '@/views/admin/ReportView.vue'
 import MemberProductView from '@/views/admin/MemberProductView.vue'
 import FlowView from '@/views/admin/FlowView.vue'
 import StoreTerminalView from '@/views/admin/StoreTerminalView.vue'
+import ChannelView from '@/views/admin/ChannelView.vue'
 import CashierView from '@/views/store/CashierView.vue'
 import StoreFlowView from '@/views/store/StoreFlowView.vue'
 import StoreMemberView from '@/views/store/StoreMemberView.vue'
@@ -71,6 +72,7 @@ const adminPageComponents: Record<string, Component> = {
   member: MemberProductView,
   flow: FlowView,
   store: StoreTerminalView,
+  channel: ChannelView,
 }
 
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
