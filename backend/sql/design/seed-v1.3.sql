@@ -85,6 +85,7 @@ INSERT IGNORE INTO sys_permission (id,module,name,is_fund,is_sensitive,descripti
   ('settle:run','清结算','结算与代发','1','0','补齐初版遗漏的资金动作'),
   ('shift:close:confirm','交接班','确认交班','0','0','仅店长'),
   ('shift:summary:view','交接班','查看当班汇总','0','0',''),
+  ('split:compensation:operate','分账','异常补偿操作','1','0','资金类，强制审计'),
   ('split:record:view','分账','查看分账记录','0','0',''),
   ('split:rule:edit','分账','修改分账规则','1','0',''),
   ('split:rule:view','分账','查看分账规则','0','0',''),
@@ -131,6 +132,7 @@ INSERT IGNORE INTO sys_role (id,tenant_id,name,portal,is_builtin,description,cre
 -- ---- sys_role_permission ----
 INSERT IGNORE INTO sys_role_permission (role_id,permission_id) VALUES
   ('SUPER_ADMIN','account:edit'),
+  ('PLATFORM_MERCHANT_ADMIN','account:edit'),
   ('FINANCE_DIRECTOR','account:ledger:view'),
   ('PLATFORM_MERCHANT_ADMIN','account:ledger:view'),
   ('SUPER_ADMIN','account:ledger:view'),
@@ -301,6 +303,8 @@ INSERT IGNORE INTO sys_role_permission (role_id,permission_id) VALUES
   ('STORE_CLERK','shift:summary:view'),
   ('STORE_MANAGER','shift:summary:view'),
   ('SUPER_ADMIN','shift:summary:view'),
+  ('FINANCE_DIRECTOR','split:compensation:operate'),
+  ('SUPER_ADMIN','split:compensation:operate'),
   ('FINANCE_DIRECTOR','split:record:view'),
   ('PLATFORM_MERCHANT_ADMIN','split:record:view'),
   ('SUPER_ADMIN','split:record:view'),

@@ -1,12 +1,15 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.2.0
+  version: 1.3.1
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1（2026-12-21）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
     v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
     新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
+    v1.3.1：04 账户与分账模块——追加规则详情/启停/账户树/流水/重试/补偿/执行/总览端点与 3 个 schema；
+    修正 SplitReceiver.ratio 口径为万分比（与 DDL split_rule_items.ratio 一致，原冻结描述"百分整数"作废）；
+    新增权限点 split:compensation:operate，权限点总数 100 → 101（授权 seed 同步 +2）。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
@@ -3023,6 +3026,180 @@ paths:
                         type: array
                         items: { $ref: "#/components/schemas/AdminTerminalEvent" }
 
+  # ============================================================
+  # 04 账户与分账模块追加（2026-12-21）：契约先行，路径沿用无 admin 前缀（P1-1）。
+  # 冻结段落未改写；ratio 口径修正见 SplitReceiver schema（万分比）。
+  # ============================================================
+
+  /split-rules/{id}:
+    get:
+      tags: [分账]
+      summary: 分账规则详情（含 items，ratio 万分比 + 账户）
+      x-required-permission: split:rule:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 SplitRuleDetail；不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/SplitRuleDetail" }
+
+  /split-rules/{id}/status:
+    post:
+      tags: [分账]
+      summary: 规则启停（DRAFT → ACTIVE/INACTIVE，effective_at 起生效）
+      x-required-permission: split:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACTIVE, INACTIVE, DRAFT] }
+                effectiveAt: { type: string, format: date-time, description: 生效时间（可选） }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /accounts/tree:
+    get:
+      tags: [分账]
+      summary: 账户层级树（含每节点余额，单位分；按 parent_id 组装）
+      x-required-permission: account:view
+      responses:
+        "200":
+          description: 成功，data 为 AccountNode 数组（树根）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AccountNode" }
+
+  /accounts/{id}/ledger:
+    get:
+      tags: [分账]
+      summary: 账户流水分页（direction/amount/balance_after/biz_type/biz_no）
+      x-required-permission: account:ledger:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: bizType
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageVo { list, total }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+
+  /split-records/{id}/retry:
+    post:
+      tags: [分账]
+      summary: 手动重试失败分账记录（资金动作，审计留痕）
+      x-required-permission: split:compensation:operate
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /split-records/{id}/compensate:
+    post:
+      tags: [分账]
+      summary: 人工补偿失败记录（重建流水与余额，审计留痕）
+      x-required-permission: split:compensation:operate
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /split-records/execute:
+    post:
+      tags: [分账]
+      summary: Manual trigger：按订单执行分账（内部服务方法的手动入口，自动挂接待联调）
+      x-required-permission: split:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, amount]
+              properties:
+                orderId: { type: string, description: 订单 UUID（orders.id，非 order_no） }
+                amount: { type: integer, format: int64, description: 订单实收，单位分 }
+      responses:
+        "200":
+          description: 成功，data 为本次生成的分账记录数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/SplitRecord" }
+
+  /account/overview:
+    get:
+      tags: [分账]
+      summary: 顶部指标汇总（主账户余额/子账户数/今日已分账/待补偿）
+      x-required-permission: account:view
+      responses:
+        "200":
+          description: 成功，data 为 AccountOverview
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AccountOverview" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3282,8 +3459,10 @@ components:
       type: object
       properties:
         name: { type: string, description: 分账方名称 }
-        ratio: { type: integer, description: 分账比例，百分整数（如 70 表示 70%） }
-        receiverId: { type: string }
+        receiverType: { type: string, enum: [PLATFORM, HQ, STORE], description: 收益方类型 }
+        accountId: { type: string, description: 关联收益账户 ID }
+        ratio: { type: integer, description: '分账比例，万分比整数（10000=100%，如 7000 表示 70%）；与 DDL split_rule_items.ratio 口径一致' }
+        receiverId: { type: string, description: 兼容旧字段，等同 accountId }
 
     SplitRuleCreate:
       type: object
@@ -3676,3 +3855,49 @@ components:
         level: { type: string, description: INFO / WARN / ERROR }
         detail: { type: string }
         createdAt: { type: string }
+
+    # ---- 04 账户与分账模块追加（2026-12-21）----
+    SplitRuleDetail:
+      type: object
+      description: 规则详情（含明细，ratio 万分比）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE, INACTIVE] }
+        effectiveAt: { type: string, format: date-time, nullable: true }
+        createdBy: { type: string }
+        createdAt: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              receiverType: { type: string, enum: [PLATFORM, HQ, STORE] }
+              ratio: { type: integer, description: 万分比整数，10000=100% }
+              accountId: { type: string, nullable: true }
+              priority: { type: integer }
+
+    AccountNode:
+      type: object
+      description: 账户树节点（balance 单位分）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [MAIN, PROFIT, PLATFORM_FEE, STORE_SUB, SUB_MERCHANT] }
+        ownerId: { type: string, nullable: true }
+        parentId: { type: string, nullable: true }
+        balance: { type: integer, format: int64, description: 单位分 }
+        status: { type: string }
+        children:
+          type: array
+          items: { $ref: "#/components/schemas/AccountNode" }
+
+    AccountOverview:
+      type: object
+      description: 顶部指标汇总（金额单位分）
+      properties:
+        mainBalance: { type: integer, format: int64, description: 主账户余额合计（分） }
+        subAccountCount: { type: integer, description: 子账户数量（非 MAIN） }
+        todaySplitAmount: { type: integer, format: int64, description: 今日已分账金额（SUCCESS，分） }
+        pendingCount: { type: integer, description: 待补偿笔数（FAILED） }
