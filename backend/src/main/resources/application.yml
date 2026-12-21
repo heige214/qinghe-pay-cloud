@@ -33,6 +33,10 @@ split:
   retry-limit: ${SPLIT_RETRY_LIMIT:3}
   retry-interval-ms: ${SPLIT_RETRY_INTERVAL_MS:60000}
 
+# 05 清结算：定时批次生成（T+1 每日 09:00 / T+0 每日 22:30，演示按间隔扫描，幂等）
+settlement:
+  batch-interval-ms: ${SETTLEMENT_BATCH_INTERVAL_MS:300000}
+
 logging:
   level:
     com.qinghe.paycloud: INFO

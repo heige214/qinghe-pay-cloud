@@ -44,7 +44,7 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
         AuthContext.set(ctx);
         return true;
     }
-    /** 后台专属路径：/api/v1/admin/** + 04 账户与分账契约路径（无 admin 前缀）。 */
+    /** 后台专属路径：/api/v1/admin/** + 04 账户与分账 + 05 清结算契约路径（无 admin 前缀）。 */
     private static boolean isAdminOnlyPath(String path) {
         if (path.startsWith("/api/v1/admin/")) return true;
         if (!path.startsWith("/api/v1/")) return false;
@@ -52,7 +52,16 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
         return p.equals("split-rules") || p.startsWith("split-rules/")
                 || p.equals("accounts") || p.startsWith("accounts/")
                 || p.equals("split-records") || p.startsWith("split-records/")
-                || p.equals("account/overview");
+                || p.equals("account/overview")
+                // 05 清结算：契约路径无 /admin 前缀，须纳入 ADMIN 强制范围，
+                // 使 STORE token 返 20003（仅管理后台可访问）而非 20002。
+                || p.equals("settlement-rules") || p.startsWith("settlement-rules/")
+                || p.equals("settlement-batches") || p.startsWith("settlement-batches/")
+                || p.equals("settlement-items") || p.startsWith("settlement-items/")
+                || p.equals("settlements") || p.startsWith("settlements/")
+                || p.equals("settlement/overview") || p.startsWith("settlement/exports")
+                || p.equals("reconciliation-batches") || p.startsWith("reconciliation-batches/")
+                || p.equals("reconciliation-diffs") || p.startsWith("reconciliation-diffs/");
     }
     public void afterCompletion(HttpServletRequest r, HttpServletResponse s, Object h, Exception e) { AuthContext.clear(); }
     private boolean deny(HttpServletResponse response, int code, String message) throws IOException {
