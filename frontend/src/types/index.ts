@@ -11,7 +11,8 @@ export interface Result<T> {
 
 export type PayStatus = 'pending' | 'paid' | 'refunded'
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected'
-export type SettlementStatus = 'pending' | 'done'
+/** 结算批次状态：库内 PENDING/CONFIRMED/PAID，展示映射为在途结算/已到账 */
+export type SettlementStatus = 'PENDING' | 'CONFIRMED' | 'PAID'
 
 /** 交易流水 */
 export interface Transaction {
