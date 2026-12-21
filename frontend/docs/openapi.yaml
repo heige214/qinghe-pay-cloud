@@ -2271,7 +2271,7 @@ paths:
                 { $ref: "#/components/schemas/Result" }
     put:
       tags: [清结算]
-      summary: 新建/修改结算规则
+      summary: 新建/修改结算规则（兼容旧：默认连锁门店四字段）
       x-required-permission: settle:rule:edit
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2286,6 +2286,72 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
+    post:
+      tags: [清结算]
+      summary: 新建/编辑规则（全字段，任务卡§14；可配置化规则持久化）
+      x-required-permission: settle:rule:edit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, subjectType, cycle]
+              properties:
+                id: { type: string, description: 有值=编辑，空=新建 }
+                name: { type: string, description: 规则名称 }
+                subjectType: { type: string, enum: [CHAIN_STORE, SUB_MERCHANT, HQ, CORPORATE] }
+                scopeType: { type: string, enum: [ALL, STORE, SUB_MERCHANT], default: ALL }
+                scopeId: { type: string, nullable: true, description: 指定门店/子商户ID }
+                cycle: { type: string, enum: [T0, T1, WEEKLY, MONTHLY] }
+                cutoffTime: { type: string, description: 截止时间 HH:mm(:ss) }
+                triggerMode: { type: string, enum: [AUTO, MANUAL], default: AUTO }
+                triggerExpr: { type: string, description: 执行时间描述如 09:00 / 周一 10:00 }
+                minAmount: { type: integer, format: int64, description: 最低结算额（分），未达顺延 }
+                status: { type: integer, description: 1启用 0停用 }
+      responses:
+        "200":
+          description: 成功，data 为 RuleItemVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}/status:
+    patch:
+      tags: [清结算]
+      summary: 启用/停用规则
+      x-required-permission: settle:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: integer, description: 1启用 0停用 }
+      responses:
+        "200":
+          description: 成功，data 为 RuleItemVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}:
+    delete:
+      tags: [清结算]
+      summary: 删除规则
+      x-required-permission: settle:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
   /settlement-batches:
     get:
       tags: [清结算]
