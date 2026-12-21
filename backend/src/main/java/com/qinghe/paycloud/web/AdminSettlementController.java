@@ -133,6 +133,14 @@ public class AdminSettlementController {
         return Result.ok(service.exportStatus(taskId));
     }
 
+    /** 下载导出 CSV（前端 Blob 下载，UTF-8 BOM）。 */
+    @GetMapping(value = "/settlement/exports/{taskId}/download", produces = "text/csv;charset=UTF-8")
+    @RequirePermission("report:export")
+    public String exportDownload(@PathVariable String taskId,
+                                 @RequestParam(required = false) String type) {
+        return service.exportCsv(taskId, type);
+    }
+
     @GetMapping("/settlement/overview")
     @RequirePermission("settle:report")
     public Result<OverviewVo> overview() {

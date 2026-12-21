@@ -73,7 +73,7 @@ public class AdminSettlementService {
         List<SettlementRule> all = ruleMapper.selectList(null);
         if (all.isEmpty()) return new RuleVo(null, "T1", "09:00:00", 0L, 1, SUBJECT_RULES);
         SettlementRule r = all.get(0);
-        return new RuleVo(r.getId(), r.getCycle(), r.getCutoffTime() == null ? null : r.getCutoffTime().toString(),
+        return new RuleVo(r.getId(), r.getCycle(), r.getCutoffTime() == null ? null : r.getCutoffTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
                 r.getMinAmount(), r.getStatus(), SUBJECT_RULES);
     }
 
@@ -272,6 +272,59 @@ public class AdminSettlementService {
         return toExportVo(t);
     }
 
+    /** 生成导出 CSV 文本（前端 Blob 下载）。带 UTF-8 BOM，Excel 打开中文不乱码。 */
+    public String exportCsv(String taskId, String type) {
+        ExportTask t = taskId == null ? null : exportTasks.get(taskId);
+        if (t == null) throw new BizException(ErrorCode.NOT_FOUND, "导出任务不存在或已过期（内存态重启失效）");
+        String kind = type == null ? t.type : type;
+        ExportReq filter = t.req; // 导出跟随创建时的筛选条件
+        StringBuilder sb = new StringBuilder("\ufeff"); // BOM
+        if ("SETTLEMENT_ITEMS".equalsIgnoreCase(kind)) {
+            sb.append("批次号,结算主体,账户,门店,应结金额(元),手续费(元),实结金额(元),状态\n");
+            Map<String, String> subjects = subjectByBatch();
+            Map<String, String> accounts = accountNames();
+            Map<String, String> stores = storeNames();
+            Map<String, String> batchNos = batchMapper.selectList(null).stream().collect(Collectors.toMap(
+                    SettlementBatch::getId, SettlementBatch::getBatchNo, (a, b) -> a));
+            LambdaQueryWrapper<SettlementItem> iw = new LambdaQueryWrapper<>();
+            if (filter != null && notBlank(filter.batchId())) iw.eq(SettlementItem::getBatchId, filter.batchId().trim());
+            if (filter != null && notBlank(filter.status())) iw.eq(SettlementItem::getStatus, filter.status().trim().toUpperCase());
+            for (SettlementItem i : itemMapper.selectList(iw)) {
+                sb.append(csv(batchNos.getOrDefault(i.getBatchId(), "") + "/" + subjects.getOrDefault(i.getBatchId(), "")))
+                  .append(csv(accounts.getOrDefault(i.getAccountId(), i.getAccountId())))
+                  .append(csv(stores.getOrDefault(i.getStoreId(), i.getStoreId() == null ? "" : i.getStoreId())))
+                  .append(yuan(i.getDueAmount())).append(',').append(yuan(i.getFeeAmount())).append(',')
+                  .append(yuan(i.getSplitAmount())).append(',').append(csvLast(i.getStatus())).append('\n');
+            }
+        } else { // RECONCILIATION 对账单：对账批次 + 差异
+            sb.append("统计日期,渠道,平台金额(元),渠道金额(元),差异笔数,状态\n");
+            for (ReconciliationBatch b : reconBatchMapper.selectList(null)) {
+                sb.append(csv(b.getStatDate() == null ? "" : b.getStatDate().toString()))
+                  .append(csv(b.getChannelId() == null ? "ALL" : b.getChannelId()))
+                  .append(yuan(b.getPlatformAmount())).append(',').append(yuan(b.getChannelAmount())).append(',')
+                  .append(b.getDiffCount() == null ? 0 : b.getDiffCount()).append(',').append(csvLast(b.getStatus())).append('\n');
+            }
+            sb.append("\n差异明细\n订单号,差异类型,平台金额(元),渠道金额(元),差额(元),处理状态,备注\n");
+            LambdaQueryWrapper<ReconciliationDiff> dw = new LambdaQueryWrapper<>();
+            if (filter != null && notBlank(filter.diffType())) dw.eq(ReconciliationDiff::getDiffType, filter.diffType().trim().toUpperCase());
+            if (filter != null && notBlank(filter.status())) dw.eq(ReconciliationDiff::getHandleStatus, filter.status().trim().toUpperCase());
+            for (ReconciliationDiff d : diffMapper.selectList(dw)) {
+                long diff = (d.getPlatformAmount() == null ? 0 : d.getPlatformAmount())
+                        - (d.getChannelAmount() == null ? 0 : d.getChannelAmount());
+                sb.append(csv(d.getOrderNo()))
+                  .append(csv(DIFF_LABEL.getOrDefault(d.getDiffType(), d.getDiffType())))
+                  .append(yuan(d.getPlatformAmount())).append(',').append(yuan(d.getChannelAmount())).append(',')
+                  .append(yuan(diff)).append(',').append(csv(d.getHandleStatus()))
+                  .append(csvLast(d.getRemark())).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String yuan(Long fen) { return String.format("%.2f", (fen == null ? 0 : fen) / 100.0); }
+    private static String csv(String v) { return "\"" + (v == null ? "" : v.replace("\"", "\"\"")) + "\","; }
+    private static String csvLast(String v) { return "\"" + (v == null ? "" : v.replace("\"", "\"\"")) + "\""; }
+
     // ==================== F13 指标 ====================
 
     public OverviewVo overview() {
@@ -411,8 +464,11 @@ public class AdminSettlementService {
     }
     private LocalTime parseTime(String s) {
         if (!notBlank(s)) return null;
-        try { return LocalTime.parse(s.trim().substring(0, 8)); }
-        catch (Exception e) { throw new BizException(ErrorCode.BAD_REQUEST, "时间须为 HH:mm:ss"); }
+        String v = s.trim();
+        try {
+            // 兼容 HH:mm 与 HH:mm:ss（前端回显后再保存时可能为 HH:mm）
+            return v.length() == 5 ? LocalTime.parse(v + ":00") : LocalTime.parse(v.substring(0, 8));
+        } catch (Exception e) { throw new BizException(ErrorCode.BAD_REQUEST, "时间须为 HH:mm 或 HH:mm:ss"); }
     }
     private static <T> List<T> page(List<T> all, Integer page, Integer pageSize) {
         long p = page == null || page < 1 ? 1 : page;
