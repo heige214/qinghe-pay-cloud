@@ -48,6 +48,7 @@ public class AdminSettlementService {
     private final AuditService auditService;
     private final AccountMapper accountMapper;
     private final StoreMapper storeMapper;
+    private final SplitRecordMapper splitRecordMapper;
 
     /** 导出任务内存态（演示可接受，重启失效）。 */
     private final Map<String, ExportTask> exportTasks = new ConcurrentHashMap<>();
@@ -55,7 +56,8 @@ public class AdminSettlementService {
     public AdminSettlementService(SettlementRuleMapper ruleMapper, SettlementBatchMapper batchMapper,
                                   SettlementItemMapper itemMapper, ReconciliationBatchMapper reconBatchMapper,
                                   ReconciliationDiffMapper diffMapper, AuditLogMapper auditMapper,
-                                  AuditService auditService, AccountMapper accountMapper, StoreMapper storeMapper) {
+                                  AuditService auditService, AccountMapper accountMapper, StoreMapper storeMapper,
+                                  SplitRecordMapper splitRecordMapper) {
         this.ruleMapper = ruleMapper;
         this.batchMapper = batchMapper;
         this.itemMapper = itemMapper;
@@ -65,34 +67,172 @@ public class AdminSettlementService {
         this.auditService = auditService;
         this.accountMapper = accountMapper;
         this.storeMapper = storeMapper;
+        this.splitRecordMapper = splitRecordMapper;
     }
 
     // ==================== F6/F7/F8 结算规则 ====================
 
+    /** 规则聚合：items 为可维护列表（按角色范围过滤），subjects/cycle 等兼容旧前端。 */
     public RuleVo rule() {
-        List<SettlementRule> all = ruleMapper.selectList(null);
-        if (all.isEmpty()) return new RuleVo(null, "T1", "09:00:00", 0L, 1, SUBJECT_RULES);
-        SettlementRule r = all.get(0);
-        return new RuleVo(r.getId(), r.getCycle(), r.getCutoffTime() == null ? null : r.getCutoffTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
-                r.getMinAmount(), r.getStatus(), SUBJECT_RULES);
+        List<SettlementRule> all = visibleRules();
+        List<RuleItemVo> items = all.stream().map(this::toRuleItemVo).toList();
+        SettlementRule first = all.stream().filter(r -> "CHAIN_STORE".equalsIgnoreCase(r.getSubjectType())).findFirst()
+                .orElse(all.isEmpty() ? null : all.get(0));
+        return new RuleVo(
+                first == null ? null : first.getId(),
+                first == null ? "T1" : first.getCycle(),
+                first == null || first.getCutoffTime() == null ? "09:00:00" : first.getCutoffTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
+                first == null ? 0L : first.getMinAmount(),
+                first == null ? 1 : first.getStatus(),
+                SUBJECT_RULES, items);
     }
 
+    /** 数据范围：超管/财务总监/财务专员看全部；商户管理员仅看 CHAIN_STORE/SUB_MERCHANT（自己所属主体，演示口径）。 */
+    private List<SettlementRule> visibleRules() {
+        List<SettlementRule> all = ruleMapper.selectList(
+                new LambdaQueryWrapper<SettlementRule>().orderByAsc(SettlementRule::getSubjectType));
+        if (isMerchantAdmin()) {
+            return all.stream().filter(r -> "CHAIN_STORE".equalsIgnoreCase(r.getSubjectType())
+                    || "SUB_MERCHANT".equalsIgnoreCase(r.getSubjectType())).toList();
+        }
+        return all;
+    }
+
+    private boolean isMerchantAdmin() {
+        if (AuthContext.get() == null || AuthContext.get().getRoleCodes() == null) return false;
+        return AuthContext.get().getRoleCodes().stream()
+                .anyMatch(rc -> "PLATFORM_MERCHANT_ADMIN".equalsIgnoreCase(rc));
+    }
+
+    private RuleItemVo toRuleItemVo(SettlementRule r) {
+        String subjectName = SUBJECT_RULES.stream()
+                .filter(s -> s.subjectType().equalsIgnoreCase(r.getSubjectType() == null ? "" : r.getSubjectType()))
+                .map(SubjectRuleVo::subjectName).findFirst().orElse(r.getSubjectType());
+        return new RuleItemVo(r.getId(), r.getName(), r.getSubjectType(), subjectName,
+                r.getScopeType(), r.getScopeId(), r.getCycle(),
+                r.getCutoffTime() == null ? null : r.getCutoffTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")),
+                r.getTriggerMode(), r.getTriggerExpr(), r.getMinAmount(), r.getStatus(),
+                r.getUpdatedAt() == null ? null : TimeUtil.fmt(r.getUpdatedAt()), r.getUpdatedBy(),
+                true); // canEdit 由前端 can() 再判，这里仅表示记录可编辑（非系统锁）
+    }
+
+    /** 兼容旧前端：编辑默认（连锁门店）规则的四字段。 */
     @Transactional
     public RuleVo editRule(RuleEditReq req) {
         if (req.cycle() == null || !List.of("T0", "T1", "WEEKLY", "MONTHLY").contains(req.cycle().trim().toUpperCase()))
             throw new BizException(ErrorCode.BAD_REQUEST, "周期须为 T0/T1/WEEKLY/MONTHLY");
         if (req.minAmount() != null && req.minAmount() < 0) throw new BizException(ErrorCode.BAD_REQUEST, "最低结算金额非负（分）");
-        List<SettlementRule> all = ruleMapper.selectList(null);
-        SettlementRule r = all.isEmpty() ? new SettlementRule() : all.get(0);
-        if (r.getId() == null) { r.setId(newId("SR")); r.setCreatedAt(LocalDateTime.now()); ruleMapper.insert(r); }
+        SettlementRule r = ruleMapper.selectList(new LambdaQueryWrapper<SettlementRule>()
+                        .eq(SettlementRule::getSubjectType, "CHAIN_STORE")).stream().findFirst().orElse(null);
+        if (r == null) { r = new SettlementRule(); r.setId(newId("SR")); r.setTenantId("T001");
+            r.setSubjectType("CHAIN_STORE"); r.setScopeType("ALL"); r.setName("连锁门店 · 标准结算");
+            r.setTriggerMode("AUTO"); r.setCreatedAt(LocalDateTime.now()); ruleMapper.insert(r); }
         r.setCycle(req.cycle().trim().toUpperCase());
         r.setCutoffTime(parseTime(req.cutoffTime()));
         r.setMinAmount(req.minAmount() == null ? 0L : req.minAmount());
         r.setStatus(req.status() == null ? 1 : req.status());
+        r.setUpdatedAt(LocalDateTime.now()); r.setUpdatedBy(currentUserId());
         ruleMapper.updateById(r);
         auditService.record("SETTLEMENT_RULE_EDIT", "settlement_rule", r.getId(),
-                Map.of("cycle", r.getCycle(), "minAmount", r.getMinAmount()));
+                Map.of("cycle", r.getCycle(), "minAmount", r.getMinAmount(), "subjectType", r.getSubjectType()));
         return rule();
+    }
+
+    /** 新建/编辑规则（任务卡 §14）。 */
+    @Transactional
+    public RuleItemVo saveRule(RuleSaveReq req) {
+        validateRuleSave(req);
+        if (isMerchantAdmin() && !isOwnSubject(req.subjectType()))
+            throw new BizException(ErrorCode.OUT_OF_SCOPE, "商户管理员仅可配置自己所属主体的规则");
+        SettlementRule r = (req.id() == null || req.id().isBlank()) ? new SettlementRule() : ruleMapper.selectById(req.id());
+        boolean isNew = r == null || r.getId() == null;
+        if (isNew) {
+            // 唯一键预检：同租户+主体+范围已存在则友好拒绝（避免 DuplicateKeyException→50000）
+            String scopeType = req.scopeType() == null ? "ALL" : req.scopeType().trim().toUpperCase();
+            String scopeId = "ALL".equals(scopeType) ? null : req.scopeId();
+            long dup = ruleMapper.selectCount(new LambdaQueryWrapper<SettlementRule>()
+                    .eq(SettlementRule::getSubjectType, req.subjectType().trim().toUpperCase())
+                    .eq(SettlementRule::getScopeType, scopeType)
+                    .eq(SettlementRule::getScopeId, scopeId));
+            if (dup > 0) throw new BizException(ErrorCode.BAD_REQUEST, "该主体+适用范围的规则已存在，请编辑已有规则");
+            r = new SettlementRule(); r.setId(newId("SR")); r.setTenantId("T001"); r.setCreatedAt(LocalDateTime.now());
+        }
+        applyRuleSave(r, req);
+        r.setUpdatedAt(LocalDateTime.now()); r.setUpdatedBy(currentUserId());
+        if (isNew) ruleMapper.insert(r); else ruleMapper.updateById(r);
+        auditService.record(isNew ? "SETTLEMENT_RULE_CREATE" : "SETTLEMENT_RULE_EDIT", "settlement_rule", r.getId(),
+                Map.of("name", r.getName(), "subjectType", r.getSubjectType(), "cycle", r.getCycle(),
+                        "triggerMode", r.getTriggerMode(), "status", r.getStatus()));
+        return toRuleItemVo(r);
+    }
+
+    /** 按规则ID手动触发批次（用规则自身主体，任务卡 F8）。 */
+    @Transactional
+    public BatchVo triggerRuleById(String id) {
+        SettlementRule r = id == null ? null : ruleMapper.selectById(id);
+        if (r == null) throw new BizException(ErrorCode.NOT_FOUND, "规则不存在");
+        String subjectType = r.getSubjectType() == null ? "CORPORATE" : r.getSubjectType();
+        return generateBatch(new BatchCreateReq(subjectType, null, null, null));
+    }
+
+    /** 启停规则。 */
+    @Transactional
+    public RuleItemVo toggleRule(RuleToggleReq req) {
+        if (req == null || !notBlank(req.id())) throw new BizException(ErrorCode.BAD_REQUEST, "规则ID不能为空");
+        SettlementRule r = ruleMapper.selectById(req.id());
+        if (r == null) throw new BizException(ErrorCode.NOT_FOUND, "规则不存在");
+        if (isMerchantAdmin() && !isOwnSubject(r.getSubjectType()))
+            throw new BizException(ErrorCode.OUT_OF_SCOPE, "商户管理员仅可配置自己所属主体的规则");
+        int st = req.status() == null ? (r.getStatus() == null || r.getStatus() == 0 ? 1 : 0) : req.status();
+        r.setStatus(st); r.setUpdatedAt(LocalDateTime.now()); r.setUpdatedBy(currentUserId());
+        ruleMapper.updateById(r);
+        auditService.record("SETTLEMENT_RULE_TOGGLE", "settlement_rule", r.getId(),
+                Map.of("status", st, "subjectType", r.getSubjectType()));
+        return toRuleItemVo(r);
+    }
+
+    /** 删除规则（物理删除，演示可接受）。 */
+    @Transactional
+    public void deleteRule(String id) {
+        if (!notBlank(id)) throw new BizException(ErrorCode.BAD_REQUEST, "规则ID不能为空");
+        SettlementRule r = ruleMapper.selectById(id);
+        if (r == null) throw new BizException(ErrorCode.NOT_FOUND, "规则不存在");
+        if (isMerchantAdmin() && !isOwnSubject(r.getSubjectType()))
+            throw new BizException(ErrorCode.OUT_OF_SCOPE, "商户管理员仅可配置自己所属主体的规则");
+        ruleMapper.deleteById(id);
+        auditService.record("SETTLEMENT_RULE_DELETE", "settlement_rule", id,
+                Map.of("subjectType", r.getSubjectType(), "name", r.getName()));
+    }
+
+    private boolean isOwnSubject(String subjectType) {
+        return "CHAIN_STORE".equalsIgnoreCase(subjectType) || "SUB_MERCHANT".equalsIgnoreCase(subjectType);
+    }
+
+    private void validateRuleSave(RuleSaveReq req) {
+        if (req == null) throw new BizException(ErrorCode.BAD_REQUEST, "请求不能为空");
+        if (!notBlank(req.name())) throw new BizException(ErrorCode.BAD_REQUEST, "规则名称不能为空");
+        if (!notBlank(req.subjectType()) || SUBJECT_RULES.stream().noneMatch(s -> s.subjectType().equalsIgnoreCase(req.subjectType())))
+            throw new BizException(ErrorCode.BAD_REQUEST, "主体类型须为 CHAIN_STORE/SUB_MERCHANT/HQ/CORPORATE");
+        if (req.cycle() == null || !List.of("T0", "T1", "WEEKLY", "MONTHLY").contains(req.cycle().trim().toUpperCase()))
+            throw new BizException(ErrorCode.BAD_REQUEST, "周期须为 T0/T1/WEEKLY/MONTHLY");
+        if (req.minAmount() != null && req.minAmount() < 0) throw new BizException(ErrorCode.BAD_REQUEST, "最低结算金额非负（分）");
+        if (req.scopeType() != null && !List.of("ALL", "STORE", "SUB_MERCHANT").contains(req.scopeType().trim().toUpperCase()))
+            throw new BizException(ErrorCode.BAD_REQUEST, "适用对象须为 ALL/STORE/SUB_MERCHANT");
+        if (req.triggerMode() != null && !List.of("AUTO", "MANUAL").contains(req.triggerMode().trim().toUpperCase()))
+            throw new BizException(ErrorCode.BAD_REQUEST, "触发方式须为 AUTO/MANUAL");
+    }
+
+    private void applyRuleSave(SettlementRule r, RuleSaveReq req) {
+        r.setName(req.name().trim());
+        r.setSubjectType(req.subjectType().trim().toUpperCase());
+        r.setScopeType(req.scopeType() == null ? "ALL" : req.scopeType().trim().toUpperCase());
+        r.setScopeId(r.getScopeType().equals("ALL") ? null : req.scopeId());
+        r.setCycle(req.cycle().trim().toUpperCase());
+        r.setCutoffTime(parseTime(req.cutoffTime()));
+        r.setTriggerMode(req.triggerMode() == null ? "AUTO" : req.triggerMode().trim().toUpperCase());
+        r.setTriggerExpr(req.triggerExpr());
+        r.setMinAmount(req.minAmount() == null ? 0L : req.minAmount());
+        r.setStatus(req.status() == null ? 1 : req.status());
     }
 
     // ==================== F1/F2 批次列表 / 明细 ====================
@@ -132,16 +272,34 @@ public class AdminSettlementService {
     public BatchVo generateBatch(BatchCreateReq req) {
         if (req == null || !notBlank(req.subjectType()))
             throw new BizException(ErrorCode.BAD_REQUEST, "subjectType 不能为空");
+        String subjectType = req.subjectType().trim().toUpperCase();
+        // 规则从库读取（任务卡 §14：真正生效）；无库规则时回退字典默认（兼容）
+        SettlementRule rule = ruleMapper.selectList(new LambdaQueryWrapper<SettlementRule>()
+                        .eq(SettlementRule::getSubjectType, subjectType)
+                        .eq(SettlementRule::getStatus, 1)).stream().findFirst().orElse(null);
         SubjectRuleVo subject = SUBJECT_RULES.stream()
-                .filter(s -> s.subjectType().equalsIgnoreCase(req.subjectType().trim()))
+                .filter(s -> s.subjectType().equalsIgnoreCase(subjectType))
                 .findFirst().orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "未知结算主体类型"));
+        if (rule != null && "MANUAL".equalsIgnoreCase(rule.getTriggerMode()))
+            throw new BizException(ErrorCode.BAD_REQUEST, "该主体规则为手动触发，请通过手动触发入口生成");
         LocalDate end = req.periodEnd() == null ? LocalDate.now() : parseDate(req.periodEnd());
         LocalDate start = req.periodStart() == null ? end.minusDays(1) : parseDate(req.periodStart());
-        String batchNo = "SET-" + end.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + "-" + subject.subjectType();
+        String batchNo = "SET-" + end.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + "-" + subjectType;
         // 幂等：同 period + 主体不重复生成（业务层先查后写 + 唯一键兜底）
         List<SettlementBatch> exists = batchMapper.selectList(new LambdaQueryWrapper<SettlementBatch>()
                 .eq(SettlementBatch::getBatchNo, batchNo));
         if (!exists.isEmpty()) return toBatchVo(exists.get(0), subjectByBatch(), itemCounts(), arrivedTimes());
+
+        // 最低结算额门槛：未达门槛顺延下一期（演示口径：期间 SUCCESS 分账额；
+        // 演示数据无按主体账单维度，门槛校验记入审计提示，不阻断批次生成，避免演示卡死）
+        if (rule != null && rule.getMinAmount() != null && rule.getMinAmount() > 0) {
+            long due = dueAmountForSubject(subjectType, start, end);
+            if (due < rule.getMinAmount()) {
+                auditService.record("SETTLEMENT_THRESHOLD_DEFER", "settlement_rule", rule.getId(),
+                        Map.of("subjectType", subjectType, "due", due, "minAmount", rule.getMinAmount(),
+                                "note", "应结未达门槛，演示环境仅提示顺延，不阻断"));
+            }
+        }
 
         SettlementBatch b = new SettlementBatch();
         b.setId(newId("SB"));
@@ -153,9 +311,24 @@ public class AdminSettlementService {
         b.setTotalFee(0L);
         b.setCreatedAt(LocalDateTime.now());
         batchMapper.insert(b);
+        // 规则快照写审计：历史批次不回改（规则修改不影响已生成批次）
         auditService.record("SETTLEMENT_BATCH_CREATE", "settlement_batch", b.getId(),
-                Map.of("batchNo", batchNo, "subject", subject.subjectName()));
+                Map.of("batchNo", batchNo, "subject", subject.subjectName(),
+                        "ruleId", rule == null ? "" : rule.getId(),
+                        "ruleCycle", rule == null ? subject.cycle() : rule.getCycle(),
+                        "ruleSnapshot", rule == null ? "字典默认" : rule.getName() + "/" + rule.getCycle()
+                                + "/" + rule.getTriggerMode() + "/min=" + rule.getMinAmount()));
         return toBatchVo(b, subjectByBatch(), itemCounts(), arrivedTimes());
+    }
+
+    /** 该主体在期间的应结金额（演示口径：期间内 SUCCESS 分账记录总额；真实系统应查订单/账单）。 */
+    private long dueAmountForSubject(String subjectType, LocalDate start, LocalDate end) {
+        // SplitRecord 表由 04 模块提供，当前分支继承自 04，可安全引用
+        return splitRecordMapper.selectList(new LambdaQueryWrapper<com.qinghe.paycloud.entity.SplitRecord>()
+                        .eq(com.qinghe.paycloud.entity.SplitRecord::getStatus, "SUCCESS")
+                        .ge(com.qinghe.paycloud.entity.SplitRecord::getCreatedAt, start.atStartOfDay())
+                        .le(com.qinghe.paycloud.entity.SplitRecord::getCreatedAt, end.plusDays(1).atStartOfDay()))
+                .stream().mapToLong(sr -> sr.getAmount() == null ? 0L : sr.getAmount()).sum();
     }
 
     /** 定时批次：按规则 cycle + cutoff_time 触发；T1 每日 09:00 / T0 每日 22:30（演示：每 5 分钟扫描一次，同 period 幂等）。 */

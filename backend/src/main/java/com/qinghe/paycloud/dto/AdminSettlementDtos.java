@@ -12,16 +12,30 @@ public final class AdminSettlementDtos {
 
     // ---- 规则（F6/F7/F8）----
 
-    /** 规则字典项（四类主体周期，前端字典演示，不落库） */
+    /** 规则字典项（四类主体周期，兼容旧前端展示；新前端用 RuleItemVo） */
     public record SubjectRuleVo(String subjectType, String subjectName, String cycle,
                                 String execTime, boolean manualTrigger) {}
 
-    /** 结算规则（真实落库单条）+ 字典 */
-    public record RuleVo(String id, String cycle, String cutoffTime, Long minAmount,
-                         Integer status, List<SubjectRuleVo> subjects) {}
+    /** 结算规则列表项（可配置化，任务卡 §14，全部落库字段） */
+    public record RuleItemVo(String id, String name, String subjectType, String subjectName,
+                             String scopeType, String scopeId, String cycle, String cutoffTime,
+                             String triggerMode, String triggerExpr, Long minAmount, Integer status,
+                             String updatedAt, String updatedBy, boolean canEdit) {}
 
-    /** 规则配置请求 */
+    /** 结算规则聚合响应：items 为可维护规则列表；subjects 保留兼容旧字典展示 */
+    public record RuleVo(String id, String cycle, String cutoffTime, Long minAmount,
+                         Integer status, List<SubjectRuleVo> subjects, List<RuleItemVo> items) {}
+
+    /** 规则配置请求（兼容旧：仅需 cycle/cutoffTime/minAmount/status） */
     public record RuleEditReq(String cycle, String cutoffTime, Long minAmount, Integer status) {}
+
+    /** 规则新建/编辑全字段请求（任务卡 §14） */
+    public record RuleSaveReq(String id, String name, String subjectType, String scopeType, String scopeId,
+                              String cycle, String cutoffTime, String triggerMode, String triggerExpr,
+                              Long minAmount, Integer status) {}
+
+    /** 规则启停请求 */
+    public record RuleToggleReq(String id, Integer status) {}
 
     // ---- 结算批次（F1/F2/F3/F4/F5）----
 

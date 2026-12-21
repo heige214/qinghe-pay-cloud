@@ -36,10 +36,32 @@ public class AdminSettlementController {
         return Result.ok(service.editRule(req));
     }
 
+    /** 新建/编辑规则（任务卡 §14，全字段）。 */
+    @PostMapping("/settlement-rules")
+    @RequirePermission("settle:rule:edit")
+    public Result<RuleItemVo> saveRule(@RequestBody RuleSaveReq req) {
+        return Result.ok(service.saveRule(req));
+    }
+
+    /** 启停规则。 */
+    @PatchMapping("/settlement-rules/{id}/status")
+    @RequirePermission("settle:rule:edit")
+    public Result<RuleItemVo> toggleRule(@PathVariable String id, @RequestBody RuleToggleReq req) {
+        return Result.ok(service.toggleRule(new RuleToggleReq(id, req == null ? null : req.status())));
+    }
+
+    /** 删除规则。 */
+    @DeleteMapping("/settlement-rules/{id}")
+    @RequirePermission("settle:rule:edit")
+    public Result<Void> deleteRule(@PathVariable String id) {
+        service.deleteRule(id);
+        return Result.ok();
+    }
+
     @PostMapping("/settlement-rules/{id}/trigger")
     @RequirePermission("settle:batch:run")
     public Result<BatchVo> triggerRule(@PathVariable String id) {
-        return Result.ok(service.generateBatch(new BatchCreateReq("CORPORATE", null, null, null)));
+        return Result.ok(service.triggerRuleById(id));
     }
 
     // ---- F1/F2/F3/F4/F5 结算批次 ----
