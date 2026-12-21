@@ -51,9 +51,9 @@ public class AdminChannelService {
 
     /** 渠道详情：基本信息 + 关联路由规则概要。不存在的 id 返回业务错误（非 500）。 */
     public ChannelDetailVo detail(String id) {
-        if (id == null || id.isBlank()) throw new BizException(ErrorCode.FORBIDDEN, "渠道ID不能为空");
+        if (id == null || id.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "渠道ID不能为空");
         Channel c = channelMapper.selectById(id);
-        if (c == null) throw new BizException(ErrorCode.FORBIDDEN, "渠道不存在");
+        if (c == null) throw new BizException(ErrorCode.NOT_FOUND, "渠道不存在");
         List<RouteRuleBriefVo> routes = routeMapper.selectList(new LambdaQueryWrapper<ChannelRouteRule>()
                         .eq(ChannelRouteRule::getChannelId, id)
                         .orderByAsc(ChannelRouteRule::getPriority))
@@ -66,18 +66,20 @@ public class AdminChannelService {
 
     /** 某渠道的路由规则列表。 */
     public List<RouteRuleVo> routes(String id) {
-        if (id == null || id.isBlank()) throw new BizException(ErrorCode.FORBIDDEN, "渠道ID不能为空");
+        if (id == null || id.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "渠道ID不能为空");
+        Map<String, String> names = channelNames();
         return routeMapper.selectList(new LambdaQueryWrapper<ChannelRouteRule>()
                         .eq(ChannelRouteRule::getChannelId, id)
                         .orderByAsc(ChannelRouteRule::getPriority))
-                .stream().map(r -> toRouteVo(r, channelName(r.getChannelId()))).toList();
+                .stream().map(r -> toRouteVo(r, names.get(r.getChannelId()))).toList();
     }
 
     /** 全部路由规则列表（含渠道名称）。 */
     public List<RouteRuleVo> allRoutes() {
+        Map<String, String> names = channelNames();
         return routeMapper.selectList(new LambdaQueryWrapper<ChannelRouteRule>()
                         .orderByAsc(ChannelRouteRule::getPriority))
-                .stream().map(r -> toRouteVo(r, channelName(r.getChannelId()))).toList();
+                .stream().map(r -> toRouteVo(r, names.get(r.getChannelId()))).toList();
     }
 
     /** 渠道日志：channelId + level 筛选，分页，含渠道名称。 */
@@ -111,10 +113,7 @@ public class AdminChannelService {
                 channelName, r.getPriority(), r.getStatus(), TimeUtil.fmt(r.getCreatedAt()));
     }
 
-    private String channelName(String id) {
-        return id == null ? null : channelNames().get(id);
-    }
-
+    /** 渠道名称映射：一次查询构建 map，供多条路由复用，避免逐条全表扫描（N+1）。 */
     private Map<String, String> channelNames() {
         return channelMapper.selectList(null).stream()
                 .collect(Collectors.toMap(Channel::getId, c -> c.getName() == null ? c.getCode() : c.getName(),
