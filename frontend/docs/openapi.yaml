@@ -1,15 +1,19 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.3.1
+  version: 1.3.2
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1（2026-12-21）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
     v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
     新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
     v1.3.1：04 账户与分账模块——追加规则详情/启停/账户树/流水/重试/补偿/执行/总览端点与 3 个 schema；
     修正 SplitReceiver.ratio 口径为万分比（与 DDL split_rule_items.ratio 一致，原冻结描述"百分整数"作废）；
     新增权限点 split:compensation:operate，权限点总数 100 → 101（授权 seed 同步 +2）。
+    v1.3.2：05 清结算——契约择一（第二套 /settlement-*|/reconciliation-* 为准，第一套 /settlements* 标"早期Mock不实现"）；
+    追加批次到账/手动触发/导出任务/总览 4 端点与 2 schema；状态映射：库值 PENDING/CONFIRMED/PAID 内部流转，
+    DTO 增 statusLabel 展示（在途结算 / 已到账），冻结 schema Settlement.status（PENDING/SETTLED/FAILED）不改；
+    到账时间由 audit_log 的 SETTLEMENT_CONFIRM 成功事件派生，不落库。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
@@ -315,6 +319,11 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/SplitPreview" }
 
+  # ── 05 清结算契约择一说明（v1.3.2）───────────────────────────────
+  # 下方 /settlements 与 /settlements/{id}/confirm 为早期 Mock 契约（纯数组/Settlement schema），
+  # 与 v1.3 定稿库字段不符，本模块【不实现】；保留原段落仅作历史。
+  # 05 实现以第二套 /settlement-rules|batches|items + /reconciliation-batches|diffs 为准（见 §十契约择一）。
+  # ───────────────────────────────────────────────────────────────
   /settlements:
     get:
       tags: [清结算]
@@ -3200,6 +3209,108 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/AccountOverview" }
 
+  # ============================================================
+  # 05 清结算模块追加（2026-12-21）：契约择一走第二套（无 admin 前缀），
+  # 第一套 /settlements* 标"早期 Mock 不实现"；状态映射见版本说明。
+  # ============================================================
+
+  /settlement-batches/{id}/arrive:
+    post:
+      tags: [清结算]
+      summary: 批次到账（PENDING/CONFIRMED -> PAID，到账时间从审计派生，不落库）
+      x-required-permission: settle:run
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为批次对象（含 statusLabel/arrivedAt）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}/trigger:
+    post:
+      tags: [清结算]
+      summary: 手动触发结算（对公月结场景，复用批次生成逻辑，幂等）
+      x-required-permission: settle:batch:run
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为批次对象
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/exports:
+    post:
+      tags: [清结算]
+      summary: 创建导出任务（RECONCILIATION/SETTLEMENT_ITEMS，筛选条件原样透传）
+      x-required-permission: report:export
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+                batchId: { type: string }
+                diffType: { type: string }
+                status: { type: string }
+                period: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 ExportTaskVo { taskId, status }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/exports/{taskId}:
+    get:
+      tags: [清结算]
+      summary: 轮询导出任务状态（内存任务，重启失效）
+      x-required-permission: report:export
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 ExportTaskVo（status=SUCCESS 时含 downloadUrl）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/overview:
+    get:
+      tags: [清结算]
+      summary: 顶部指标（今日已结算/在途结算/对账完成率/对账差异数，金额分）
+      x-required-permission: settle:report
+      responses:
+        "200":
+          description: 成功，data 为 SettlementOverview
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/SettlementOverview" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3901,3 +4012,23 @@ components:
         subAccountCount: { type: integer, description: 子账户数量（非 MAIN） }
         todaySplitAmount: { type: integer, format: int64, description: 今日已分账金额（SUCCESS，分） }
         pendingCount: { type: integer, description: 待补偿笔数（FAILED） }
+
+    # ---- 05 清结算模块追加（2026-12-21）----
+    ExportTaskVo:
+      type: object
+      description: 导出任务（内存态，重启失效）
+      properties:
+        taskId: { type: string }
+        type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+        status: { type: string, enum: [PENDING, SUCCESS, FAILED] }
+        downloadUrl: { type: string, nullable: true }
+        createdAt: { type: string }
+
+    SettlementOverview:
+      type: object
+      description: 清结算顶部指标（金额单位分）
+      properties:
+        todaySettledAmount: { type: integer, format: int64, description: 今日已结算（PAID 且今日确认） }
+        inTransitAmount: { type: integer, format: int64, description: 在途结算（PENDING/CONFIRMED） }
+        reconcileCompletionRate: { type: number, format: double, description: 对账完成率 = HANDLED/全部差异 }
+        diffCount: { type: integer, description: 待处理差异数（PENDING） }
