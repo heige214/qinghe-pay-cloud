@@ -3294,6 +3294,27 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
 
+  /settlement/exports/{taskId}/download:
+    get:
+      tags: [清结算]
+      summary: 下载导出 CSV（UTF-8 BOM，Excel 中文不乱码；前端 Blob 下载）
+      x-required-permission: report:export
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: type
+          in: query
+          required: false
+          schema: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+      responses:
+        "200":
+          description: 成功，text/csv 文本（首行为表头）
+          content:
+            text/csv:
+              schema: { type: string }
+
   /settlement/overview:
     get:
       tags: [清结算]

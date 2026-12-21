@@ -70,13 +70,13 @@
             <table>
               <thead>
                 <tr>
-                  <th>批次号</th><th>结算主体</th><th>周期</th><th>交易笔数</th>
+                  <th class="batch-no-col">批次号</th><th>结算主体</th><th>周期</th><th>交易笔数</th>
                   <th>结算金额</th><th>到账时间</th><th>状态</th><th />
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="b in batches.list" :key="b.id" @click="openBatch(b.id)">
-                  <td class="mono">{{ b.batchNo }}</td>
+                  <td class="mono batch-no-col">{{ b.batchNo }}</td>
                   <td>{{ b.subject }}</td>
                   <td>{{ cycleLabel(b.cycle) }}</td>
                   <td>{{ b.itemCount }}</td>
@@ -122,20 +122,33 @@
 
         <aside class="side">
           <section class="paper-card diffs">
-            <div class="section-head"><strong>待处理对账差异</strong></div>
+            <div class="section-head">
+              <strong>对账差异</strong>
+              <div class="diff-tabs">
+                <button type="button" class="diff-tab" :class="{ active: diffTab === 'PENDING' }" @click="diffTab = 'PENDING'; loadDiffs()">待处理 {{ pendingCount }}</button>
+                <button type="button" class="diff-tab" :class="{ active: diffTab === 'HANDLED' }" @click="diffTab = 'HANDLED'; loadDiffs()">已核销</button>
+              </div>
+            </div>
             <div v-for="d in diffs.list" :key="d.id" class="diff-card">
               <div class="diff-top">
-                <span>{{ d.channelName || d.channelId || '渠道' }}</span>
-                <span class="badge">{{ d.diffTypeLabel }}</span>
+                <span>{{ d.orderNo || d.channelName || d.channelId || '渠道' }}</span>
+                <span class="badge" :class="d.handleStatus === 'HANDLED' ? 'ok' : ''">{{ d.diffTypeLabel }}</span>
               </div>
               <div class="diff-amount">{{ fen2yuan(d.diffAmount) }} <span class="diff-count">×{{ d.count }}</span></div>
-              <button v-if="canDiffHandle" type="button" class="btn primary xs" @click="handleDiff(d)">核销</button>
+              <template v-if="d.handleStatus === 'HANDLED'">
+                <div class="diff-meta">核销人 {{ d.handledBy || '—' }} · {{ d.createdAt }}</div>
+                <div v-if="d.remark" class="diff-meta">备注：{{ d.remark }}</div>
+              </template>
+              <button v-else-if="canDiffHandle" type="button" class="btn primary xs" @click="handleDiff(d)">核销</button>
             </div>
-            <p v-if="!diffs.list.length" class="empty">无待处理差异</p>
+            <p v-if="!diffs.list.length" class="empty">{{ diffTab === 'HANDLED' ? '暂无已核销差异' : '无待处理差异' }}</p>
           </section>
 
           <section class="paper-card rules">
-            <div class="section-head"><strong>结算规则对照表</strong></div>
+            <div class="section-head">
+              <strong>结算规则对照表</strong>
+              <button v-if="canRuleEdit" type="button" class="btn ghost xs" @click="openRuleEdit">编辑规则</button>
+            </div>
             <table>
               <thead><tr><th>主体</th><th>周期</th><th>执行时间</th><th>触发</th></tr></thead>
               <tbody>
@@ -143,24 +156,48 @@
                   <td>{{ s.subjectName }}</td>
                   <td>{{ cycleLabel(s.cycle) }}</td>
                   <td>{{ s.execTime }}</td>
-                  <td>{{ s.manualTrigger ? '手动' : '自动' }}</td>
+                  <td>
+                    <button v-if="s.manualTrigger && canBatchRun" type="button" class="btn ghost xs" @click="doTriggerRule">手动触发</button>
+                    <span v-else>{{ s.manualTrigger ? '手动' : '自动' }}</span>
+                  </td>
                 </tr>
               </tbody>
             </table>
           </section>
         </aside>
       </div>
+
+      <div v-if="ruleEditOpen" class="modal-mask" @click.self="ruleEditOpen = false">
+        <div class="modal paper-card">
+          <div class="section-head"><strong>编辑结算规则</strong><button type="button" class="btn ghost xs" @click="ruleEditOpen = false">关闭</button></div>
+          <div class="form-grid">
+            <label>结算周期
+              <select v-model="ruleForm.cycle">
+                <option value="T0">T+0</option><option value="T1">T+1</option>
+                <option value="WEEKLY">周结</option><option value="MONTHLY">月结</option>
+              </select>
+            </label>
+            <label>执行时间<input v-model="ruleForm.cutoffTime" placeholder="09:00:00" /></label>
+            <label>最低结算金额（分）<input v-model.number="ruleForm.minAmount" type="number" min="0" /></label>
+            <label>状态<select v-model.number="ruleForm.status"><option :value="1">启用</option><option :value="0">停用</option></select></label>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn ghost" @click="ruleEditOpen = false">取消</button>
+            <button type="button" class="btn primary" :disabled="ruleSaving" @click="saveRule">{{ ruleSaving ? '保存中…' : '保存' }}</button>
+          </div>
+        </div>
+      </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { can } from '@/api/auth'
 import {
-  settlementApi, fen2yuan,
+  settlementApi, fen2yuan, downloadExportCsv, saveCsv,
   type OverviewVo, type RuleVo, type BatchVo, type ItemVo, type DiffVo,
-  type PageResult,
+  type PageResult, type RuleEditReq,
 } from '@/api/adminSettlement'
 
 const loading = ref(true)
@@ -171,11 +208,17 @@ const rule = ref<RuleVo | null>(null)
 const batches = ref<PageResult<BatchVo>>({ list: [], total: 0 })
 const batchItems = ref<PageResult<ItemVo>>({ list: [], total: 0 })
 const diffs = ref<PageResult<DiffVo>>({ list: [], total: 0 })
+const diffTab = ref<'PENDING' | 'HANDLED'>('PENDING')
+const pendingCount = computed(() => overview.value?.diffCount ?? 0)
 const cycleFilter = ref('')
 const batchPage = ref(1)
 const selectedBatch = ref<BatchVo | null>(null)
 const exporting = ref(false)
+const ruleEditOpen = ref(false)
+const ruleSaving = ref(false)
+const ruleForm = reactive<RuleEditReq>({ cycle: 'T1', cutoffTime: '09:00:00', minAmount: 0, status: 1 })
 
+const canRuleEdit = computed(() => can('settle:rule:edit'))
 const canBatchRun = computed(() => can('settle:batch:run'))
 const canSettleRun = computed(() => can('settle:run'))
 const canDiffHandle = computed(() => can('reconcile:diff:handle'))
@@ -207,7 +250,7 @@ async function loadBatches() {
   batches.value = await settlementApi.batches({ cycle: cycleFilter.value || undefined, page: batchPage.value })
 }
 async function loadDiffs() {
-  diffs.value = await settlementApi.diffs({ handle_status: 'PENDING' })
+  diffs.value = await settlementApi.diffs({ handle_status: diffTab.value })
 }
 async function openBatch(id: string) {
   selectedBatch.value = batches.value.list.find(b => b.id === id) ?? null
@@ -248,15 +291,50 @@ async function handleDiff(d: DiffVo) {
   if (remark === null) return
   try {
     await settlementApi.handleDiff(d.id, remark)
-    flash('差异已核销')
+    flash('差异已核销，已切换到「已核销」')
+    diffTab.value = 'HANDLED'
     await Promise.all([loadDiffs(), settlementApi.overview().then(v => overview.value = v)])
+  } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
+}
+function openRuleEdit() {
+  ruleForm.cycle = rule.value?.cycle ?? 'T1'
+  ruleForm.cutoffTime = rule.value?.cutoffTime ?? '09:00:00'
+  ruleForm.minAmount = rule.value?.minAmount ?? 0
+  ruleForm.status = rule.value?.status ?? 1
+  ruleEditOpen.value = true
+}
+async function saveRule() {
+  if (!['T0', 'T1', 'WEEKLY', 'MONTHLY'].includes(ruleForm.cycle)) { flash('周期须为 T0/T1/WEEKLY/MONTHLY'); return }
+  if (ruleForm.minAmount < 0) { flash('最低结算金额不能为负'); return }
+  ruleSaving.value = true
+  try {
+    rule.value = await settlementApi.editRule({ ...ruleForm })
+    ruleEditOpen.value = false
+    flash('结算规则已保存')
+  } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
+  finally { ruleSaving.value = false }
+}
+async function doTriggerRule() {
+  if (!window.confirm('确认手动触发对公月结批次？将生成新结算批次并写审计。')) return
+  try {
+    const b = await settlementApi.triggerRule(rule.value?.id ?? '')
+    flash(`已触发批次 ${b.batchNo}`)
+    await loadBatches()
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 async function doExport(type: string) {
   exporting.value = true
   try {
-    const t = await settlementApi.createExport({ type })
-    flash(`导出任务已创建：${t.taskId}`)
+    // 导出跟随当前筛选：明细按选中批次，对账单按差异 tab 状态
+    const filter: { type: string; batchId?: string; status?: string } = { type }
+    if (type === 'SETTLEMENT_ITEMS' && selectedBatch.value) filter.batchId = selectedBatch.value.id
+    if (type === 'RECONCILIATION') filter.status = diffTab.value
+    const t = await settlementApi.createExport(filter)
+    const csv = await downloadExportCsv(t.taskId, type)
+    const label = type === 'SETTLEMENT_ITEMS' ? '结算明细' : '对账单'
+    const filename = `${label}_${new Date().toISOString().slice(0, 10)}.csv`
+    saveCsv(csv, filename)
+    flash(`已导出 ${filename}（${t.taskId}）`)
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
   finally { exporting.value = false }
 }
@@ -266,50 +344,72 @@ onMounted(load)
 
 <style scoped>
 .settlement-page { padding: 1.5rem; }
-.paper-card { background: var(--card); border: 0.5px solid var(--border); border-radius: var(--border-radius-lg); padding: 1rem 1.25rem; }
+.paper-card { background: var(--paper-card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 1.25rem; }
 .head-title { display: flex; align-items: center; gap: 12px; }
-.module-no { font-family: var(--font-serif); font-size: 22px; color: var(--muted-foreground); }
-.head-title h2 { font-size: 15px; font-weight: 500; margin: 0; }
-.head-title p { font-size: 13px; color: var(--muted-foreground); margin: 2px 0 0; }
+.module-no { font-family: var(--font-serif); font-size: 22px; color: var(--ink-soft); }
+.head-title h2 { font-size: 15px; font-weight: 500; margin: 0; color: var(--ink); }
+.head-title p { font-size: 13px; color: var(--ink-soft); margin: 2px 0 0; }
 .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: var(--border-radius-md); border: 0.5px solid var(--border); background: transparent; color: var(--foreground); cursor: pointer; }
-.btn.primary { background: var(--secondary); }
+.btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--paper-card); color: var(--ink); cursor: pointer; }
+.btn:hover { border-color: var(--cinnabar); }
+.btn.primary { background: var(--cinnabar); color: #fff; border-color: var(--cinnabar); }
 .btn.sm { padding: 4px 10px; font-size: 12px; }
-.btn.xs { padding: 2px 8px; font-size: 11px; }
+.btn.xs { padding: 3px 10px; font-size: 11px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.state-card { text-align: center; padding: 3rem; color: var(--muted-foreground); }
-.state-card.error strong { color: var(--status-danger); display: block; margin-bottom: 8px; }
+.state-card { text-align: center; padding: 3rem; color: var(--ink-soft); }
+.state-card.error strong { color: var(--danger); display: block; margin-bottom: 8px; }
 .notice { margin-bottom: 1rem; font-size: 13px; }
-.spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--foreground); border-radius: 50%; animation: spin 0.8s linear infinite; margin-right: 6px; }
+.spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--cinnabar); border-radius: 50%; animation: spin 0.8s linear infinite; margin-right: 6px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 1.25rem; }
 .kpi { display: flex; flex-direction: column; gap: 4px; }
-.kpi-label { font-size: 13px; color: var(--muted-foreground); }
-.kpi-value { font-size: 24px; font-weight: 500; }
-.kpi-sub { font-size: 12px; color: var(--muted-foreground); }
-.tone-danger { color: var(--status-danger); }
+.kpi-label { font-size: 13px; color: var(--ink-soft); }
+.kpi-value { font-size: 24px; font-weight: 500; color: var(--ink); }
+.kpi-sub { font-size: 12px; color: var(--ink-faint); }
+.tone-danger { color: var(--danger); }
 .columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
 .side { display: flex; flex-direction: column; gap: 12px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-.section-head strong { font-size: 13px; font-weight: 500; }
+.section-head strong { font-size: 13px; font-weight: 500; color: var(--ink); }
 .filters { display: flex; gap: 8px; }
-.filters select { font-size: 12px; padding: 4px 8px; border-radius: var(--border-radius-md); border: 0.5px solid var(--border); background: var(--background); color: var(--foreground); }
+.filters select { font-size: 12px; padding: 4px 8px; border-radius: 5px; border: 1px solid var(--line-strong); background: var(--paper); color: var(--ink); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-th, td { text-align: left; padding: 8px 6px; border-bottom: 0.5px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-th { color: var(--muted-foreground); font-weight: 400; }
+.table-wrap table { min-width: 760px; }
+.batch-no-col { width: 190px; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+th { color: var(--ink-soft); font-weight: 500; }
 tbody tr { cursor: pointer; }
-.mono { font-family: var(--font-mono); }
-.empty { color: var(--muted-foreground); text-align: center; padding: 16px; cursor: default; }
-.badge { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; background: var(--muted); }
-.badge.ok { background: var(--status-success-surface); color: var(--status-success); }
-.badge.confirm { background: var(--status-warning-surface); color: var(--status-warning); }
-.badge.pending { background: var(--muted); color: var(--muted-foreground); }
-.pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--muted-foreground); }
-.detail { margin-top: 16px; border-top: 0.5px solid var(--border); padding-top: 12px; }
-.diff-card { border: 0.5px solid var(--border); border-radius: var(--border-radius-md); padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
-.diff-top { display: flex; justify-content: space-between; font-size: 12px; }
-.diff-amount { font-family: var(--font-mono); font-size: 15px; color: var(--status-danger); }
-.diff-count { font-size: 11px; color: var(--muted-foreground); }
+tbody tr:hover { background: var(--paper-deep); }
+.mono { font-family: var(--mono); }
+.empty { color: var(--ink-faint); text-align: center; padding: 16px; cursor: default; }
+.badge { display: inline-block; font-size: 11px; padding: 2px 9px; border-radius: 10px; background: var(--paper-deep); color: var(--ink-soft); border: 1px solid var(--line); }
+.badge.ok { background: rgba(74, 124, 89, 0.12); color: var(--success); border-color: var(--success); }
+.badge.confirm { background: rgba(192, 138, 46, 0.12); color: var(--warning); border-color: var(--warning); }
+.badge.pending { background: var(--paper-deep); color: var(--ink-soft); }
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-soft); }
+.detail { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.diff-card { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--paper); }
+.diff-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-soft); }
+.diff-amount { font-family: var(--mono); font-size: 15px; color: var(--danger); }
+.diff-count { font-size: 11px; color: var(--ink-faint); }
+.diff-tabs { display: flex; gap: 4px; }
+.diff-tab { font: inherit; font-size: 11px; padding: 3px 9px; border-radius: 4px; border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft); cursor: pointer; }
+.diff-tab.active { background: var(--cinnabar); color: #fff; border-color: var(--cinnabar); }
+.diff-meta { font-size: 11px; color: var(--ink-faint); line-height: 1.5; }
+.modal-mask { position: fixed; inset: 0; background: rgba(43, 38, 32, 0.4); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.modal { width: min(420px, 92vw); box-shadow: 0 8px 32px rgba(43, 38, 32, 0.18); }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 16px 0; }
+.form-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink-soft); }
+.form-grid input, .form-grid select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--paper); color: var(--ink); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+@media (max-width: 1100px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .page-head { flex-direction: column; align-items: flex-start; }
+  .kpi-grid { grid-template-columns: 1fr; }
+}
 </style>

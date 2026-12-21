@@ -3,6 +3,7 @@
  * 路径对齐 openapi.yaml 第二套契约（无 admin 前缀）。
  */
 import { http } from './http'
+import { getToken } from './session'
 
 export interface PageResult<T> { list: T[]; total: number }
 
@@ -74,6 +75,34 @@ export const settlementApi = {
   createExport: (body: { type: string; batchId?: string; diffType?: string; status?: string; period?: string }) =>
     http<ExportTaskVo>('/settlement/exports', { method: 'POST', body }),
   exportStatus: (taskId: string) => http<ExportTaskVo>(`/settlement/exports/${taskId}`),
+}
+
+/** 下载导出 CSV（原生 fetch 带鉴权头，返回带 BOM 的 CSV 文本）。 */
+export async function downloadExportCsv(taskId: string, type: string): Promise<string> {
+  const token = getToken() || ''
+  const res = await fetch(`/api/v1/settlement/exports/${taskId}/download?type=${encodeURIComponent(type)}`, {
+    headers: { Authorization: `Bearer ${token}`, 'X-Portal': 'ADMIN' },
+  })
+  const text = await res.text()
+  if (!res.ok) {
+    let msg = text
+    try { msg = (JSON.parse(text).message) || text } catch { /* keep raw */ }
+    throw new Error(msg || '下载失败')
+  }
+  return text
+}
+
+/** 触发浏览器下载 CSV 文件。 */
+export function saveCsv(csv: string, filename: string) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
 }
 
 /** 分（整数）→ 元字符串，展示用 */
