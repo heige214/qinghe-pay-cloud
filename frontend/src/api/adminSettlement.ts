@@ -8,8 +8,19 @@ import { getToken } from './session'
 export interface PageResult<T> { list: T[]; total: number }
 
 export interface SubjectRuleVo { subjectType: string; subjectName: string; cycle: string; execTime: string; manualTrigger: boolean }
-export interface RuleVo { id: string; cycle: string; cutoffTime: string; minAmount: number; status: number; subjects: SubjectRuleVo[] }
+export interface RuleItemVo {
+  id: string; name: string; subjectType: string; subjectName: string
+  scopeType: string; scopeId: string; cycle: string; cutoffTime: string
+  triggerMode: string; triggerExpr: string; minAmount: number; status: number
+  updatedAt: string; updatedBy: string; canEdit: boolean
+}
+export interface RuleVo { id: string; cycle: string; cutoffTime: string; minAmount: number; status: number; subjects: SubjectRuleVo[]; items: RuleItemVo[] }
 export interface RuleEditReq { cycle: string; cutoffTime: string; minAmount: number; status: number }
+export interface RuleSaveReq {
+  id?: string; name: string; subjectType: string; scopeType: string; scopeId?: string
+  cycle: string; cutoffTime?: string; triggerMode: string; triggerExpr?: string
+  minAmount: number; status: number
+}
 
 export interface BatchVo {
   id: string; batchNo: string; subject: string; cycle: string; itemCount: number
@@ -53,6 +64,9 @@ export const settlementApi = {
 
   rule: () => http<RuleVo>('/settlement-rules'),
   editRule: (body: RuleEditReq) => http<RuleVo>('/settlement-rules', { method: 'PUT', body }),
+  saveRule: (body: RuleSaveReq) => http<RuleItemVo>('/settlement-rules', { method: 'POST', body }),
+  toggleRule: (id: string, status: number) => http<RuleItemVo>(`/settlement-rules/${id}/status`, { method: 'PATCH', body: { status } }),
+  deleteRule: (id: string) => http<void>(`/settlement-rules/${id}`, { method: 'DELETE' }),
   triggerRule: (id: string) => http<BatchVo>(`/settlement-rules/${id}/trigger`, { method: 'POST' }),
 
   batches: (p: { status?: string; period_end?: string; cycle?: string; page?: number; pageSize?: number }) =>
