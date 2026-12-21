@@ -170,7 +170,16 @@
       <div v-if="ruleEditOpen" class="modal-mask" @click.self="ruleEditOpen = false">
         <div class="modal paper-card">
           <div class="section-head"><strong>编辑结算规则</strong><button type="button" class="btn ghost xs" @click="ruleEditOpen = false">关闭</button></div>
+          <p class="modal-hint">编辑默认结算参数并本地覆盖到所选主体的对照表行；刷新页面后覆盖还原为字典默认值。</p>
           <div class="form-grid">
+            <label>作用主体
+              <select v-model="ruleForm.subjectType">
+                <option value="CHAIN_STORE">连锁门店</option>
+                <option value="SUB_MERCHANT">平台子商户</option>
+                <option value="HQ">集团总部</option>
+                <option value="CORPORATE">对公账户</option>
+              </select>
+            </label>
             <label>结算周期
               <select v-model="ruleForm.cycle">
                 <option value="T0">T+0</option><option value="T1">T+1</option>
@@ -216,7 +225,9 @@ const selectedBatch = ref<BatchVo | null>(null)
 const exporting = ref(false)
 const ruleEditOpen = ref(false)
 const ruleSaving = ref(false)
-const ruleForm = reactive<RuleEditReq>({ cycle: 'T1', cutoffTime: '09:00:00', minAmount: 0, status: 1 })
+const ruleForm = reactive<RuleEditReq & { subjectType: string }>({
+  cycle: 'T1', cutoffTime: '09:00:00', minAmount: 0, status: 1, subjectType: 'CHAIN_STORE',
+})
 
 const canRuleEdit = computed(() => can('settle:rule:edit'))
 const canBatchRun = computed(() => can('settle:batch:run'))
@@ -308,9 +319,21 @@ async function saveRule() {
   if (ruleForm.minAmount < 0) { flash('最低结算金额不能为负'); return }
   ruleSaving.value = true
   try {
-    rule.value = await settlementApi.editRule({ ...ruleForm })
+    // 只传后端 DTO 的 4 个字段（subjectType 仅用于前端本地覆盖）
+    const saved = await settlementApi.editRule({
+      cycle: ruleForm.cycle, cutoffTime: ruleForm.cutoffTime,
+      minAmount: ruleForm.minAmount, status: ruleForm.status,
+    })
+    rule.value = saved
+    // 本地覆盖：把编辑值写到所选主体对应的字典行（仅展示态，刷新还原）
+    const target = rule.value?.subjects?.find(s => s.subjectType === ruleForm.subjectType)
+    if (target) {
+      target.cycle = ruleForm.cycle
+      target.execTime = ruleForm.cycle === 'MONTHLY' ? '手动触发' : ruleForm.cutoffTime.slice(0, 5)
+      target.manualTrigger = ruleForm.cycle === 'MONTHLY'
+    }
     ruleEditOpen.value = false
-    flash('结算规则已保存')
+    flash(`结算规则已保存，已覆盖到「${target?.subjectName ?? '所选主体'}」对照表行（本地展示）`)
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
   finally { ruleSaving.value = false }
 }
@@ -403,6 +426,7 @@ tbody tr:hover { background: var(--paper-deep); }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 16px 0; }
 .form-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink-soft); }
 .form-grid input, .form-grid select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--paper); color: var(--ink); }
+.modal-hint { font-size: 11px; color: var(--ink-faint); line-height: 1.6; margin: 0 0 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 @media (max-width: 1100px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
