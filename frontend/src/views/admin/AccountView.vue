@@ -238,9 +238,9 @@ const selectedRuleId = ref('')
 const draftName = ref('')
 const draftAmount = ref(10000) // 分，默认 ¥100
 const customYuan = ref(100)
-const platformRatio = ref(200)
-const hqRatio = ref(300)
-const storeRatio = ref(9500)
+const platformRatio = ref(2000)
+const hqRatio = ref(3000)
+const storeRatio = ref(5000)
 const ratioTotal = computed(() => platformRatio.value + hqRatio.value + storeRatio.value)
 
 const amountPresets = [100, 500, 1280, 5000]
@@ -303,7 +303,7 @@ function onSlider() {
 }
 function onSelectRule() {
   const r = rules.value.find(x => x.id === selectedRuleId.value)
-  if (!r) { draftName.value = ''; platformRatio.value = 200; hqRatio.value = 300; storeRatio.value = 9500; return }
+  if (!r) { draftName.value = ''; platformRatio.value = 2000; hqRatio.value = 3000; storeRatio.value = 5000; return }
   draftName.value = r.name
 }
 
@@ -345,9 +345,9 @@ function statusClass(s: string): string {
 function newRule() {
   selectedRuleId.value = ''
   draftName.value = ''
-  platformRatio.value = 200
-  hqRatio.value = 300
-  storeRatio.value = 9500
+  platformRatio.value = 2000
+  hqRatio.value = 3000
+  storeRatio.value = 5000
   draftAmount.value = 10000
   customYuan.value = 100
 }
