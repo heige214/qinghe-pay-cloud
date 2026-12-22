@@ -777,21 +777,27 @@ paths:
   # CP0 冻结版新增：后台 13 模块端点（与 sys_permission seed 一一对应）
   # ============================================================
 
-  /channels:
+  /admin/channels:
     get:
       tags: [渠道]
-      summary: 渠道列表（费率与状态）
+      summary: 渠道列表（费率与状态，只读）
       x-required-permission: channel:view
       parameters:
         - name: page
           in: query
           schema: { type: integer, default: 1 }
-        - name: size
+        - name: pageSize
           in: query
           schema: { type: integer, default: 20 }
+        - name: keyword
+          in: query
+          schema: { type: string, description: 按编码或名称模糊筛选 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [ENABLED, DISABLED] }
       responses:
         "200":
-          description: 成功，data 为 PageResult（records 为渠道对象）
+          description: 成功，data 为 PageVo { list, total }
           content:
             application/json:
               schema:
@@ -801,28 +807,35 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/PageResult" }
 
-  /channels/{id}:
-    put:
+  /admin/channels/{id}:
+    get:
       tags: [渠道]
-      summary: 修改渠道费率与通道参数（资金参数，独立授权并强制审计）
-      x-required-permission: channel:fee:edit
+      summary: 渠道详情（基本信息 + 关联路由概要，只读）
+      x-required-permission: channel:view
       parameters:
         - $ref: "#/components/parameters/IdParam"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [feeRate]
-              properties:
-                feeRate: { type: integer, description: 费率，万分比整数, example: 60 }
-                status: { type: string, enum: [ENABLED, DISABLED] }
-                config: { type: object, additionalProperties: true }
       responses:
         "200":
-          description: 成功
+          description: 成功，data 为 ChannelDetailVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+    # 规划中（尚未实现）：渠道中心当前为只读模块，写接口待后续版本开放。
+    # 权限点 channel:fee:edit 已在 seed 中预留并授权 SUPER_ADMIN。
+    # put:
+    #   x-required-permission: channel:fee:edit
+    #   x-status: planned
+
+  /admin/channels/{id}/routes:
+    get:
+      tags: [渠道]
+      summary: 某渠道的路由规则列表（只读）
+      x-required-permission: channel:route:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 RouteRuleVo 数组
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
@@ -1975,54 +1988,36 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
-  /channel-route-rules:
+  /admin/route-rules:
     get:
       tags: [渠道]
-      summary: 渠道路由策略分页查询（按 tenant_id 隔离，列表分页返回）
+      summary: 全部渠道路由规则（含渠道名称，只读，返回数组）
       x-required-permission: channel:route:view
-      parameters:
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/PageSizeParam"
-        - name: channel_id
-          in: query
-          schema: { type: string }
       responses:
         "200":
-          description: 成功，data 为 PageResult
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/Result"
-                  - type: object
-                    properties:
-                      data: { $ref: "#/components/schemas/PageResult" }
-    post:
-      tags: [渠道]
-      summary: 新建/修改渠道路由策略
-      x-required-permission: channel:route:edit
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object }
-      responses:
-        "200":
-          description: 成功
+          description: 成功，data 为 RouteRuleVo 数组
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
-  /channel-logs:
+    # 规划中（尚未实现）：渠道中心当前为只读模块。
+    # 权限点 channel:route:edit 已在 seed 中预留并授权 SUPER_ADMIN。
+    # post:
+    #   x-required-permission: channel:route:edit
+    #   x-status: planned
+
+  /admin/channel-logs:
     get:
       tags: [渠道]
-      summary: 渠道日志分页查询（按 tenant_id 隔离，列表分页返回）
+      summary: 渠道日志分页查询（按 tenant_id 隔离，只读）
       x-required-permission: channel:log:view
       parameters:
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/PageSizeParam"
-        - name: channel_id
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: channelId
           in: query
           schema: { type: string }
         - name: level
@@ -2030,7 +2025,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: 成功，data 为 PageResult
+          description: 成功，data 为 PageVo { list, total }
           content:
             application/json:
               schema:

@@ -27,7 +27,7 @@ public final class ErrorCode {
     public static final int ACCOUNT_DISABLED = 20011;
     /** 手机号已存在 */
     public static final int PHONE_EXISTS = 30001;
-    /** 资源不存在（账户/规则/分账记录 ID 查无） */
+    /** 资源不存在（渠道/订单/账户/规则/分账/结算/转账 ID 查无） */
     public static final int NOT_FOUND = 10002;
     /** 系统内部错误 */
     public static final int SERVER_ERROR = 50000;
