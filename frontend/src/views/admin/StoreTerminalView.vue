@@ -3,9 +3,26 @@
     <div class="page-head">
       <div>
         <h2>门店与终端</h2>
-        <p>青禾支付云 · 管理后台只读视图</p>
+        <p>青禾支付云 · 管理后台门店与终端管理</p>
       </div>
-      <span class="readonly-tag">只读</span>
+      <div class="head-actions">
+        <button
+          v-if="activeTab === 'store' && canStores && canStoreEdit"
+          type="button"
+          class="btn primary"
+          @click="openStoreCreate"
+        >
+          新增门店
+        </button>
+        <button
+          v-if="activeTab === 'device' && canDevices && canDeviceEdit"
+          type="button"
+          class="btn primary"
+          @click="openDeviceCreate"
+        >
+          新增设备
+        </button>
+      </div>
     </div>
 
     <div v-if="!canStores && !canDevices" class="state-card paper-card">
@@ -71,7 +88,13 @@
                 {{ selectedStore.code }} · {{ selectedStore.id }}
               </span>
             </div>
-            <button type="button" class="link-btn" @click="closeStoreDetail">收起</button>
+            <div class="detail-head-actions">
+              <template v-if="canStoreEdit && selectedStore">
+                <button type="button" class="btn sm" @click="openStoreEdit(selectedStore)">编辑门店</button>
+                <button type="button" class="btn sm danger" @click="handleDeleteStore(selectedStore)">删除门店</button>
+              </template>
+              <button type="button" class="link-btn" @click="closeStoreDetail">收起</button>
+            </div>
           </div>
 
           <div v-if="storeDetailLoading" class="inline-loading">
@@ -138,6 +161,14 @@
               <div class="block-head">
                 <span>门店成员</span>
                 <small>共 {{ memberTotal }} 人</small>
+                <button
+                  v-if="canMemberEdit"
+                  type="button"
+                  class="btn sm primary block-add"
+                  @click="openMemberCreate"
+                >
+                  新增成员
+                </button>
               </div>
               <div v-if="memberLoading" class="inline-loading">
                 <span class="spinner small" />
@@ -159,6 +190,7 @@
                         <th>店内角色</th>
                         <th>状态</th>
                         <th>加入时间</th>
+                        <th v-if="canMemberEdit">操作</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -173,6 +205,12 @@
                           </span>
                         </td>
                         <td class="muted">{{ m.createdAt || '—' }}</td>
+                        <td v-if="canMemberEdit">
+                          <div class="row-actions">
+                            <button type="button" class="btn sm" @click="openMemberEdit(m)">编辑</button>
+                            <button type="button" class="btn sm danger" @click="handleDeleteMember(m)">移除</button>
+                          </div>
+                        </td>
                       </tr>
                     </tbody>
                   </table>
@@ -246,9 +284,22 @@
                     <td class="right num em">{{ fenToYuan(s.todayAmount) }}</td>
                     <td class="muted">{{ s.createdAt || '—' }}</td>
                     <td>
-                      <button type="button" class="btn sm" @click="openStoreDetail(s)">
-                        {{ selectedStoreId === s.id ? '收起详情' : '详情' }}
-                      </button>
+                      <div class="row-actions">
+                        <button type="button" class="btn sm" @click="openStoreDetail(s)">
+                          {{ selectedStoreId === s.id ? '收起详情' : '详情' }}
+                        </button>
+                        <button v-if="canStoreEdit" type="button" class="btn sm" @click="openStoreEdit(s)">
+                          编辑
+                        </button>
+                        <button
+                          v-if="canStoreEdit"
+                          type="button"
+                          class="btn sm danger"
+                          @click="handleDeleteStore(s)"
+                        >
+                          删除
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -402,9 +453,20 @@
                     <td class="muted">{{ d.lastHeartbeatAt || '—' }}</td>
                     <td class="muted">{{ d.createdAt || '—' }}</td>
                     <td>
-                      <button type="button" class="btn sm" @click="loadDeviceEvents(d)">
-                        {{ selectedDevice?.id === d.id ? '收起事件' : '查看事件' }}
-                      </button>
+                      <div class="row-actions">
+                        <button type="button" class="btn sm" @click="loadDeviceEvents(d)">
+                          {{ selectedDevice?.id === d.id ? '收起事件' : '查看事件' }}
+                        </button>
+                        <template v-if="canDeviceEdit">
+                          <button type="button" class="btn sm" @click="openDeviceEdit(d)">编辑</button>
+                          <button type="button" class="btn sm" @click="toggleDeviceStatus(d)">
+                            {{ d.status === 'ONLINE' ? '下线' : '上线' }}
+                          </button>
+                          <button type="button" class="btn sm danger" @click="handleDeleteDevice(d)">
+                            删除
+                          </button>
+                        </template>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -435,23 +497,165 @@
         </div>
       </section>
     </template>
+
+    <!-- 门店新增 / 编辑弹窗 -->
+    <div v-if="storeModalOpen" class="modal-mask" @click.self="storeModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>{{ storeModalMode === 'create' ? '新增门店' : '编辑门店' }}</strong>
+          <button type="button" class="link-btn" @click="storeModalOpen = false">关闭</button>
+        </div>
+        <p v-if="storeModalError" class="modal-error">{{ storeModalError }}</p>
+        <div class="form-grid">
+          <label>门店编码<input v-model="storeForm.code" placeholder="如 GM002" /></label>
+          <label>门店名称<input v-model="storeForm.name" placeholder="如 青禾茶饮·xx店" /></label>
+          <label>
+            门店类型
+            <select v-model="storeForm.type">
+              <option value="DIRECT">直营</option>
+              <option value="FRANCHISE">加盟</option>
+            </select>
+          </label>
+          <label>
+            状态
+            <select v-model="storeForm.status">
+              <option value="OPEN">营业中</option>
+              <option value="CLOSED">已关店</option>
+              <option value="SUSPENDED">暂停营业</option>
+            </select>
+          </label>
+          <label class="span-2">区域 ID<input v-model="storeForm.regionId" placeholder="可选，如 R001" /></label>
+          <label class="span-2">地址<input v-model="storeForm.address" placeholder="可选" /></label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="storeModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitStoreForm">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 门店成员新增 / 编辑弹窗 -->
+    <div v-if="memberModalOpen" class="modal-mask" @click.self="memberModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>{{ memberModalMode === 'create' ? '新增门店成员' : '编辑门店成员' }}</strong>
+          <button type="button" class="link-btn" @click="memberModalOpen = false">关闭</button>
+        </div>
+        <p class="modal-hint">
+          新增成员将同时创建登录账号与门店角色授权；初始密码为 123456，登录账号为手机号。
+        </p>
+        <p v-if="memberModalError" class="modal-error">{{ memberModalError }}</p>
+        <div class="form-grid">
+          <label>
+            姓名
+            <input v-model="memberForm.realName" :disabled="memberModalMode === 'edit'" placeholder="真实姓名" />
+          </label>
+          <label>
+            手机号
+            <input v-model="memberForm.phone" :disabled="memberModalMode === 'edit'" placeholder="11 位手机号" />
+          </label>
+          <label>
+            店内角色
+            <select v-model="memberForm.inStoreRole">
+              <option value="MANAGER">店长</option>
+              <option value="CLERK">店员</option>
+            </select>
+          </label>
+          <label v-if="memberModalMode === 'edit'">
+            账号状态
+            <select v-model.number="memberForm.status">
+              <option :value="1">启用</option>
+              <option :value="0">停用</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="memberModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitMemberForm">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 设备新增 / 编辑弹窗 -->
+    <div v-if="deviceModalOpen" class="modal-mask" @click.self="deviceModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>{{ deviceModalMode === 'create' ? '新增终端设备' : '编辑终端设备' }}</strong>
+          <button type="button" class="link-btn" @click="deviceModalOpen = false">关闭</button>
+        </div>
+        <p v-if="deviceModalError" class="modal-error">{{ deviceModalError }}</p>
+        <div class="form-grid">
+          <label>
+            所属门店
+            <select v-model="deviceForm.storeId">
+              <option value="">请选择门店</option>
+              <option v-for="s in storeOptions" :key="s.id" :value="s.id">
+                {{ s.name }}（{{ s.code }}）
+              </option>
+            </select>
+          </label>
+          <label>
+            设备类型
+            <select v-model="deviceForm.type">
+              <option value="POS">收银机（POS）</option>
+              <option value="QRCODE">收款码</option>
+              <option value="TABLET">平板</option>
+              <option value="PRINTER">打印机</option>
+            </select>
+          </label>
+          <label>设备名称<input v-model="deviceForm.name" placeholder="如 POS 一体机 #3" /></label>
+          <label>设备编号<input v-model="deviceForm.code" placeholder="如 POS-GM-004" /></label>
+          <label>
+            在线状态
+            <select v-model="deviceForm.status">
+              <option value="ONLINE">在线</option>
+              <option value="OFFLINE">离线</option>
+              <option value="DISABLED">停用</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="deviceModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitDeviceForm">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { ApiError } from '@/api/http'
 import { can } from '@/api/auth'
 import {
+  createAdminDevice,
+  createAdminStore,
+  createAdminStoreMember,
+  deleteAdminDevice,
+  deleteAdminStore,
+  deleteAdminStoreMember,
   fetchAdminDeviceEvents,
   fetchAdminDevices,
   fetchAdminStoreDetail,
   fetchAdminStoreMembers,
   fetchAdminStores,
+  updateAdminDevice,
+  updateAdminDeviceStatus,
+  updateAdminStore,
+  updateAdminStoreMember,
   type AdminDeviceItem,
+  type AdminDevicePayload,
   type AdminStoreDetail,
   type AdminStoreItem,
   type AdminStoreMemberItem,
+  type AdminStorePayload,
   type AdminTerminalEvent,
 } from '@/api/adminStoreTerminal'
 
@@ -463,6 +667,9 @@ const MEMBER_PAGE_SIZE = 5
 const canStores = computed(() => can('store:info:list'))
 const canDevices = computed(() => can('device:view'))
 const canStoreMembers = computed(() => can('org:store:member:view'))
+const canStoreEdit = computed(() => can('store:info:edit'))
+const canMemberEdit = computed(() => can('org:store:member:edit'))
+const canDeviceEdit = computed(() => can('device:info:update'))
 
 const activeTab = ref<TabKey>('store')
 
@@ -750,6 +957,335 @@ async function loadDeviceEvents(device: AdminDeviceItem, force = false) {
     eventsError.value = errorText(e, '设备事件加载失败')
   } finally {
     eventsLoading.value = false
+  }
+}
+
+// ---------------- 写操作弹窗 ----------------
+const modalSaving = ref(false)
+
+// 门店弹窗
+const storeModalOpen = ref(false)
+const storeModalMode = ref<'create' | 'edit'>('create')
+const storeEditingId = ref<string | null>(null)
+const storeModalError = ref('')
+const storeForm = reactive({
+  code: '',
+  name: '',
+  type: 'DIRECT',
+  status: 'OPEN',
+  regionId: '',
+  address: '',
+})
+
+function openStoreCreate() {
+  storeModalMode.value = 'create'
+  storeEditingId.value = null
+  storeModalError.value = ''
+  storeForm.code = ''
+  storeForm.name = ''
+  storeForm.type = 'DIRECT'
+  storeForm.status = 'OPEN'
+  storeForm.regionId = ''
+  storeForm.address = ''
+  storeModalOpen.value = true
+}
+
+function openStoreEdit(store: AdminStoreItem | AdminStoreDetail) {
+  if (!canStoreEdit.value) return
+  storeModalMode.value = 'edit'
+  storeEditingId.value = store.id
+  storeModalError.value = ''
+  storeForm.code = store.code || ''
+  storeForm.name = store.name || ''
+  storeForm.type = store.type || 'DIRECT'
+  storeForm.status = store.status || 'OPEN'
+  storeForm.regionId = store.regionId || ''
+  storeForm.address = store.address || ''
+  storeModalOpen.value = true
+}
+
+async function submitStoreForm() {
+  if (modalSaving.value) return
+  const code = storeForm.code.trim()
+  const name = storeForm.name.trim()
+  if (!code) {
+    storeModalError.value = '请填写门店编码'
+    return
+  }
+  if (!name) {
+    storeModalError.value = '请填写门店名称'
+    return
+  }
+  const payload: AdminStorePayload = {
+    code,
+    name,
+    type: storeForm.type,
+    status: storeForm.status,
+    regionId: storeForm.regionId.trim() || null,
+    address: storeForm.address.trim() || null,
+  }
+  modalSaving.value = true
+  storeModalError.value = ''
+  try {
+    if (storeModalMode.value === 'create') {
+      const created = await createAdminStore(payload)
+      ElMessage.success('门店已新增')
+      storeModalOpen.value = false
+      await loadStores()
+      if (selectedStoreId.value === created.id) await loadStoreDetail(created.id)
+    } else if (storeEditingId.value) {
+      const updated = await updateAdminStore(storeEditingId.value, payload)
+      ElMessage.success('门店已更新')
+      storeModalOpen.value = false
+      await loadStores()
+      if (selectedStoreId.value === updated.id) await loadStoreDetail(updated.id)
+    }
+  } catch (e) {
+    storeModalError.value = errorText(e, '保存门店失败')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+async function handleDeleteStore(store: AdminStoreItem | AdminStoreDetail) {
+  if (!canStoreEdit.value) return
+  if (!window.confirm(`确认删除门店「${store.name}」？存在成员、订单、设备或商品关联时将无法删除。`)) {
+    return
+  }
+  try {
+    await deleteAdminStore(store.id)
+    ElMessage.success('门店已删除')
+    if (selectedStoreId.value === store.id) closeStoreDetail()
+    await loadStores()
+  } catch (e) {
+    ElMessage.error(errorText(e, '删除门店失败'))
+  }
+}
+
+// 门店成员弹窗
+const memberModalOpen = ref(false)
+const memberModalMode = ref<'create' | 'edit'>('create')
+const memberEditingUserId = ref<string | null>(null)
+const memberModalError = ref('')
+const memberForm = reactive({
+  realName: '',
+  phone: '',
+  inStoreRole: 'CLERK',
+  status: 1,
+})
+
+function openMemberCreate() {
+  if (!canMemberEdit.value || !selectedStoreId.value) return
+  memberModalMode.value = 'create'
+  memberEditingUserId.value = null
+  memberModalError.value = ''
+  memberForm.realName = ''
+  memberForm.phone = ''
+  memberForm.inStoreRole = 'CLERK'
+  memberForm.status = 1
+  memberModalOpen.value = true
+}
+
+function openMemberEdit(member: AdminStoreMemberItem) {
+  if (!canMemberEdit.value) return
+  memberModalMode.value = 'edit'
+  memberEditingUserId.value = member.userId
+  memberModalError.value = ''
+  memberForm.realName = member.realName || ''
+  memberForm.phone = member.phone || ''
+  memberForm.inStoreRole = member.inStoreRole === 'MANAGER' ? 'MANAGER' : 'CLERK'
+  memberForm.status = member.status === 1 ? 1 : 0
+  memberModalOpen.value = true
+}
+
+async function submitMemberForm() {
+  if (modalSaving.value) return
+  const storeId = selectedStoreId.value
+  if (!storeId) return
+  memberModalError.value = ''
+  if (memberModalMode.value === 'create') {
+    const realName = memberForm.realName.trim()
+    const phone = memberForm.phone.trim()
+    if (!realName) {
+      memberModalError.value = '请填写姓名'
+      return
+    }
+    if (!phone) {
+      memberModalError.value = '请填写手机号'
+      return
+    }
+    modalSaving.value = true
+    try {
+      await createAdminStoreMember(storeId, {
+        realName,
+        phone,
+        inStoreRole: memberForm.inStoreRole,
+      })
+      ElMessage.success('门店成员已新增，初始密码 123456')
+      memberModalOpen.value = false
+      await loadStoreDetail(storeId)
+    } catch (e) {
+      memberModalError.value = errorText(e, '新增成员失败')
+    } finally {
+      modalSaving.value = false
+    }
+    return
+  }
+  if (!memberEditingUserId.value) return
+  modalSaving.value = true
+  try {
+    await updateAdminStoreMember(storeId, memberEditingUserId.value, {
+      inStoreRole: memberForm.inStoreRole,
+      status: memberForm.status,
+    })
+    ElMessage.success('成员信息已更新')
+    memberModalOpen.value = false
+    await loadStoreDetail(storeId)
+  } catch (e) {
+    memberModalError.value = errorText(e, '更新成员失败')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+async function handleDeleteMember(member: AdminStoreMemberItem) {
+  if (!canMemberEdit.value || !selectedStoreId.value) return
+  const label = member.realName || member.userName || member.userId
+  if (!window.confirm(`确认将「${label}」移出该门店？店长不可全部移除。`)) return
+  try {
+    await deleteAdminStoreMember(selectedStoreId.value, member.userId)
+    ElMessage.success('成员已移除')
+    await loadStoreDetail(selectedStoreId.value)
+  } catch (e) {
+    ElMessage.error(errorText(e, '移除成员失败'))
+  }
+}
+
+// 设备弹窗
+const deviceModalOpen = ref(false)
+const deviceModalMode = ref<'create' | 'edit'>('create')
+const deviceEditingId = ref<string | null>(null)
+const deviceModalError = ref('')
+const storeOptions = ref<AdminStoreItem[]>([])
+const deviceForm = reactive({
+  storeId: '',
+  name: '',
+  type: 'POS',
+  code: '',
+  status: 'OFFLINE',
+})
+
+async function ensureStoreOptions() {
+  if (storeOptions.value.length) return
+  try {
+    const res = await fetchAdminStores({ page: 1, pageSize: 100 })
+    storeOptions.value = res.list ?? []
+  } catch {
+    storeOptions.value = stores.value
+  }
+}
+
+async function openDeviceCreate() {
+  if (!canDeviceEdit.value) return
+  await ensureStoreOptions()
+  deviceModalMode.value = 'create'
+  deviceEditingId.value = null
+  deviceModalError.value = ''
+  deviceForm.storeId = selectedStoreId.value || storeOptions.value[0]?.id || ''
+  deviceForm.name = ''
+  deviceForm.type = 'POS'
+  deviceForm.code = ''
+  deviceForm.status = 'OFFLINE'
+  deviceModalOpen.value = true
+}
+
+async function openDeviceEdit(device: AdminDeviceItem) {
+  if (!canDeviceEdit.value) return
+  await ensureStoreOptions()
+  deviceModalMode.value = 'edit'
+  deviceEditingId.value = device.id
+  deviceModalError.value = ''
+  deviceForm.storeId = device.storeId || ''
+  deviceForm.name = device.name || ''
+  deviceForm.type = device.type === 'PAD' ? 'TABLET' : device.type || 'POS'
+  deviceForm.code = device.code || ''
+  deviceForm.status = device.status || 'OFFLINE'
+  deviceModalOpen.value = true
+}
+
+async function submitDeviceForm() {
+  if (modalSaving.value) return
+  const storeId = deviceForm.storeId.trim()
+  const name = deviceForm.name.trim()
+  const code = deviceForm.code.trim()
+  if (!storeId) {
+    deviceModalError.value = '请选择所属门店'
+    return
+  }
+  if (!name) {
+    deviceModalError.value = '请填写设备名称'
+    return
+  }
+  if (!code) {
+    deviceModalError.value = '请填写设备编号'
+    return
+  }
+  const payload: AdminDevicePayload = {
+    storeId,
+    name,
+    type: deviceForm.type,
+    code,
+    status: deviceForm.status,
+  }
+  modalSaving.value = true
+  deviceModalError.value = ''
+  try {
+    let saved: AdminDeviceItem
+    if (deviceModalMode.value === 'create') {
+      saved = await createAdminDevice(payload)
+      ElMessage.success('设备已新增')
+    } else if (deviceEditingId.value) {
+      saved = await updateAdminDevice(deviceEditingId.value, payload)
+      ElMessage.success('设备已更新')
+    } else {
+      return
+    }
+    deviceModalOpen.value = false
+    await loadDevices()
+    if (selectedDevice.value?.id === saved.id) {
+      selectedDevice.value = saved
+      await loadDeviceEvents(saved, true)
+    }
+  } catch (e) {
+    deviceModalError.value = errorText(e, '保存设备失败')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+async function toggleDeviceStatus(device: AdminDeviceItem) {
+  if (!canDeviceEdit.value) return
+  const target = device.status === 'ONLINE' ? 'OFFLINE' : 'ONLINE'
+  try {
+    const saved = await updateAdminDeviceStatus(device.id, target)
+    ElMessage.success(target === 'ONLINE' ? '设备已上线' : '设备已下线')
+    await loadDevices()
+    if (selectedDevice.value?.id === saved.id) selectedDevice.value = saved
+  } catch (e) {
+    ElMessage.error(errorText(e, '状态切换失败'))
+  }
+}
+
+async function handleDeleteDevice(device: AdminDeviceItem) {
+  if (!canDeviceEdit.value) return
+  if (!window.confirm(`确认删除设备「${device.name}」？其事件记录将一并删除。`)) return
+  try {
+    await deleteAdminDevice(device.id)
+    ElMessage.success('设备已删除')
+    if (selectedDevice.value?.id === device.id) closeDeviceEvents()
+    await loadDevices()
+  } catch (e) {
+    ElMessage.error(errorText(e, '删除设备失败'))
   }
 }
 
@@ -1123,6 +1659,108 @@ h2 {
 .inline-error {
   color: var(--cinnabar);
   justify-content: space-between;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.detail-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.btn.danger {
+  color: var(--danger);
+  border-color: rgba(178, 58, 46, 0.4);
+}
+.btn.danger:hover:not(:disabled) {
+  color: var(--paper-card);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.block-add {
+  margin-left: auto;
+}
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 38, 32, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.modal {
+  width: min(560px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 18px 20px;
+  box-shadow: 0 8px 32px rgba(43, 38, 32, 0.18);
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-family: var(--font-serif);
+  font-size: 16px;
+}
+.modal-hint {
+  font-size: 11px;
+  color: var(--ink-faint);
+  line-height: 1.6;
+  margin: 0 0 12px;
+}
+.modal-error {
+  font-size: 12px;
+  color: var(--danger);
+  background: rgba(178, 58, 46, 0.08);
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin: 0 0 12px;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 12px 0 16px;
+}
+.form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.form-grid label.span-2 {
+  grid-column: 1 / -1;
+}
+.form-grid input,
+.form-grid select {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  height: 34px;
+}
+.form-grid input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .spinner {
   width: 20px;
