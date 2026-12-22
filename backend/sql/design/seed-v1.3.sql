@@ -370,6 +370,7 @@ INSERT IGNORE INTO sys_role_permission (role_id,permission_id) VALUES
   ('DEPT_SUPERVISOR','transfer:approval:view'),
   ('FINANCE_DIRECTOR','transfer:approval:view'),
   ('SUPER_ADMIN','transfer:approval:view'),
+  ('DEPT_SUPERVISOR','transfer:approve'),
   ('CFO','transfer:approve'),
   ('FINANCE_DIRECTOR','transfer:approve'),
   ('SUPER_ADMIN','transfer:approve'),
@@ -377,6 +378,7 @@ INSERT IGNORE INTO sys_role_permission (role_id,permission_id) VALUES
   ('SUPER_ADMIN','transfer:initiate'),
   ('APPROVER','transfer:view'),
   ('CFO','transfer:view'),
+  ('DEPT_SUPERVISOR','transfer:view'),
   ('FINANCE_DIRECTOR','transfer:view'),
   ('FINANCE_SPECIALIST','transfer:view'),
   ('SUPER_ADMIN','transfer:view');

@@ -61,7 +61,13 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
                 || p.equals("settlements") || p.startsWith("settlements/")
                 || p.equals("settlement/overview") || p.startsWith("settlement/exports")
                 || p.equals("reconciliation-batches") || p.startsWith("reconciliation-batches/")
-                || p.equals("reconciliation-diffs") || p.startsWith("reconciliation-diffs/");
+                || p.equals("reconciliation-diffs") || p.startsWith("reconciliation-diffs/")
+                // 06 转账付款：契约路径无 /admin 前缀，须纳入 ADMIN 强制范围，
+                // 使 STORE token 返 20003（仅管理后台可访问）而非 20002。
+                || p.equals("transfers") || p.startsWith("transfers/")
+                || p.equals("transfer-approvals") || p.startsWith("transfer-approvals/")
+                || p.equals("transfer/dicts") || p.equals("transfer/overview")
+                || p.equals("export-tasks") || p.startsWith("export-tasks/");
     }
     public void afterCompletion(HttpServletRequest r, HttpServletResponse s, Object h, Exception e) { AuthContext.clear(); }
     private boolean deny(HttpServletResponse response, int code, String message) throws IOException {

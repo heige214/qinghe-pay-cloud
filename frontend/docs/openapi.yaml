@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.3.3
+  version: 1.3.6
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）→ 规则可配置化版 v1.3.3（2026-12-22）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）→ 规则可配置化版 v1.3.3（2026-12-22）→ 06 转账付款版 v1.3.4 → 06 审查 P1 修复版 v1.3.5 → 06 复验闭环版 v1.3.6（2026-12-22）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
     v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
     新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
@@ -17,7 +17,22 @@ info:
     v1.3.3：结算规则可配置化——追加 POST /settlement-rules、PATCH /settlement-rules/{id}/status、
     DELETE /settlement-rules/{id} 与导出下载端点，RuleItemVo/RuleSaveReq schema；规则存服务端并快照进批次；
     修正 F9 发起对账——按 stat_date + channel_id 逐笔比对，生成 LONG/SHORT/FEE 三类差异写入 reconciliation_diffs，
-    汇总 diff_count/platform_amount/channel_amount（演示口径：平台账取订单实付，渠道账按序模拟三类偏差）。
+    汇总 diff_count/platform_amount/channel_amount（模拟渠道账按序生成三类偏差）。
+    v1.3.4：06 转账付款——追加批量代发/待审批卡片/字典/执行出账/回执/重试/指标/导出端点与 TransferDetail/TransferOverview 等 schema；
+    POST /transfers 扩展 payeeName/payeeAccount/bizType/fromAccountId/purpose（旧字段 payee/reason 保留兼容）；
+    状态以 DDL 为准（PENDING/APPROVED/REJECTED/PAID）+ 六态由 status/审批/审计派生（不改库）；
+    D-1 补授权 DEPT_SUPERVISOR→transfer:approve，运行库授权 255→256。
+    v1.3.5：06 审查 8 项 P1 修复——① 写操作（create/batch/approve/reject/pay/retry）接收 Idempotency-Key 并实现幂等（单号由键派生 + uk_transfer_requests 唯一键兜底）；
+    ② GET /transfers 实现返回 PageVo(list,total)（早期冻结段标注的纯数组以本版为准），六态筛选按 status/审批/审计派生、中文标签匹配；
+    ③ 付款失败审计用独立事务提交（不再随出账事务回滚），失败态/重试入口/成功率统计恢复；
+    ④ approve/pay/reject/retry 用 SELECT … FOR UPDATE 行锁杜绝并发重复扣款；
+    ⑤ POST /transfers/export 落 export_tasks 表（biz_type=TRANSFER），轮询 GET /export-tasks/{taskId}、下载 GET /export-tasks/{taskId}/download（UTF-8 BOM CSV）；
+    ⑥ 前端补批量代发弹窗、驳回必选原因+说明弹窗、审批通过朱砂印章、步骤条时间/意见、导出轮询下载；
+    ⑦ 回执 operatorName 由审计快照 operatorName 派生（不再恒空）。
+    v1.3.6：06 复验闭环——① D-1 补 `DEPT_SUPERVISOR` 的 `transfer:view`（授权 256→257），主管菜单可见且页面可加载完成审批闭环；
+    ② `export-tasks` 及其子路径纳入 ADMIN 强制白名单（STORE 调返 20003）；③ `IdempotencyKey` 组件 required 改 false（与实现兼容旧调用一致）；
+    ④ 导出 CSV 正文缓存缺失时按 file_url 中的 status 筛选条件重建（重启后不空表头）；
+    ⑤ 幂等缓存命中校验单据仍存在，DB 重置后不回放陈旧快照；⑥ `approval_flow_steps` 的 PUBLISHED 配置覆盖定级角色（无配置回退默认字典）。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
@@ -3402,6 +3417,221 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/SettlementOverview" }
 
+
+  # ---- 06 转账付款追加（2026-12-22，v1.3.4；不删改已冻结段落）----
+  /transfers/batch:
+    post:
+      tags: [转账审批]
+      summary: 批量付款/场景代发（事务内逐条生成单据与审批，共享批次前缀）
+      x-required-permission: transfer:initiate
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, fromAccountId]
+              properties:
+                fromAccountId: { type: string, description: 付款账户ID }
+                scene: { type: string, description: 场景标识，如 payroll/rent }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [payeeName, payeeAccount, amount, bizType]
+                    properties:
+                      payeeName: { type: string }
+                      payeeAccount: { type: string }
+                      amount: { type: integer, format: int64, description: 单位分 }
+                      bizType: { type: string, description: 业务类型字典码 }
+                      purpose: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为批次结果（批次号+单据列表+失败明细）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferBatchResult" }
+
+  /transfers/pending:
+    get:
+      tags: [转账审批]
+      summary: 当前用户可审的待审批单据（含审批流转节点）
+      x-required-permission: transfer:approve
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfer/dicts:
+    get:
+      tags: [转账审批]
+      summary: 业务类型与可用付款账户字典
+      x-required-permission: transfer:initiate
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDicts" }
+
+  /transfer/overview:
+    get:
+      tags: [转账审批]
+      summary: 四格指标（今日转账金额/待我审批/在途付款/本月成功率）
+      x-required-permission: transfer:view
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferOverview" }
+
+  /transfers/export:
+    post:
+      tags: [转账审批]
+      summary: 导出转账单（跟随当前筛选，落 export_tasks 异步生成）
+      x-required-permission: transfer:view
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, description: 六态筛选值 }
+      responses:
+        "200":
+          description: 成功，data 为导出任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/ExportTaskVo" }
+
+  /transfers/{id}/pay:
+    post:
+      tags: [转账审批]
+      summary: 执行出账记账（行锁+余额校验+写 account_ledger+置 PAID+回执号）
+      x-required-permission: transfer:approve
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为转账单
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfers/{id}/retry:
+    post:
+      tags: [转账审批]
+      summary: 出账失败重试（幂等+次数上限）
+      x-required-permission: transfer:approve
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfers/{id}/receipt:
+    get:
+      tags: [转账审批]
+      summary: 查看回执（单据字段 + audit_log.after_value 快照拼装）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferReceipt" }
+
+  /export-tasks/{taskId}:
+    get:
+      tags: [转账审批]
+      summary: 轮询导出任务状态（按任务 id，租户隔离）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 成功，data 为导出任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/ExportTaskVo" }
+
+  /export-tasks/{taskId}/download:
+    get:
+      tags: [转账审批]
+      summary: 下载导出 CSV（UTF-8 BOM，前端 Blob 下载）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: CSV 文本
+          content:
+            text/csv:
+              schema: { type: string }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3436,8 +3666,8 @@ components:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
-      required: true
-      description: 幂等号，写操作必传
+      required: false
+      description: 幂等号，写操作强烈建议携带（前端自动生成的 UUID）；不携带时退化为单据状态机幂等，实现按 required=false 兼容旧调用
       schema: { type: string }
     PortalHeader:
       name: X-Portal
@@ -4107,10 +4337,13 @@ components:
     # ---- 05 清结算模块追加（2026-12-21）----
     ExportTaskVo:
       type: object
-      description: 导出任务（内存态，重启失效）
+      description: 导出任务（05 清结算为内存态重启失效；06 转账落 export_tasks 表持久）
       properties:
         taskId: { type: string }
-        type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+        type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS, TRANSFER], description: 06 转账导出为 TRANSFER }
+        fileName: { type: string, nullable: true, description: 06 转账导出文件名 }
+        bizType: { type: string, nullable: true }
+        rowCount: { type: integer, nullable: true, description: 06 转账导出行数 }
         status: { type: string, enum: [PENDING, SUCCESS, FAILED] }
         downloadUrl: { type: string, nullable: true }
         createdAt: { type: string }
@@ -4123,3 +4356,108 @@ components:
         inTransitAmount: { type: integer, format: int64, description: 在途结算（PENDING/CONFIRMED） }
         reconcileCompletionRate: { type: number, format: double, description: 对账完成率 = HANDLED/全部差异 }
         diffCount: { type: integer, description: 待处理差异数（PENDING） }
+
+    # ---- 06 转账付款追加 schema（v1.3.4）----
+    TransferApprovalVo:
+      type: object
+      description: 单级审批记录（F7 留痕）
+      properties:
+        id: { type: string }
+        level: { type: integer }
+        approveRole: { type: string, description: 该级审批角色 }
+        approverId: { type: string, nullable: true }
+        approverName: { type: string, nullable: true }
+        result: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        opinion: { type: string, nullable: true, description: 驳回为 原因码|补充说明 }
+        createdAt: { type: string }
+
+    TransferDetail:
+      type: object
+      description: 转账单详情（含审批节点与六态派生）
+      properties:
+        id: { type: string }
+        requestNo: { type: string }
+        payeeName: { type: string }
+        payeeAccount: { type: string }
+        bizType: { type: string }
+        amount: { type: integer, format: int64, description: 单位分 }
+        purpose: { type: string, nullable: true }
+        fromAccountId: { type: string }
+        fromAccountName: { type: string, nullable: true }
+        creatorId: { type: string }
+        creatorName: { type: string, nullable: true }
+        currentLevel: { type: integer }
+        maxLevel: { type: integer }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, PAID] }
+        statusLabel: { type: string, description: 审批状态展示（待审批/审批中/审批通过/已驳回） }
+        execStatus: { type: string, enum: [NONE, EXECUTING, PAID, FAILED], description: 执行状态派生 }
+        execStatusLabel: { type: string }
+        receiptNo: { type: string, nullable: true }
+        createdAt: { type: string }
+        paidAt: { type: string, nullable: true }
+        approvals:
+          type: array
+          items: { $ref: "#/components/schemas/TransferApprovalVo" }
+
+    TransferBatchResult:
+      type: object
+      description: 批量代发结果
+      properties:
+        batchNo: { type: string, description: 共享 request_no 批次前缀 }
+        total: { type: integer }
+        successCount: { type: integer }
+        failedCount: { type: integer }
+        requests:
+          type: array
+          items: { $ref: "#/components/schemas/TransferDetail" }
+        failures:
+          type: array
+          items:
+            type: object
+            properties:
+              payeeName: { type: string }
+              reason: { type: string }
+
+    TransferDicts:
+      type: object
+      description: 发起转账下拉字典
+      properties:
+        bizTypes:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+        accounts:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              name: { type: string }
+              balance: { type: integer, format: int64, description: 可用余额（分） }
+
+    TransferOverview:
+      type: object
+      description: 转账四格指标
+      properties:
+        todayTransferAmount: { type: integer, format: int64, description: 今日转账金额（分） }
+        pendingMyApproval: { type: integer, description: 待我审批笔数 }
+        inTransitAmount: { type: integer, format: int64, description: 在途付款（分） }
+        monthSuccessRate: { type: number, format: double, description: 本月成功率 = 本月PAID / (PAID+失败) }
+
+    TransferReceipt:
+      type: object
+      description: 出账回执（单据字段 + audit_log.after_value 快照拼装）
+      properties:
+        receiptNo: { type: string }
+        requestNo: { type: string }
+        payeeName: { type: string }
+        payeeAccount: { type: string }
+        bizType: { type: string }
+        amount: { type: integer, format: int64 }
+        fromAccountName: { type: string, nullable: true }
+        paidAt: { type: string }
+        operatorName: { type: string, nullable: true }
+        batchNo: { type: string, nullable: true }
