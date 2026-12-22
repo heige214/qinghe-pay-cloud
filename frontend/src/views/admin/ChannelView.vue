@@ -29,7 +29,7 @@
     <template v-if="activeTab === 'list'">
       <!-- 四格指标条（真实数据） -->
       <div class="metric-row">
-        <div class="metric paper-card"><span class="metric-label">已接入渠道</span><span class="metric-value">{{ channels.total }}</span></div>
+        <div class="metric paper-card"><span class="metric-label">已接入渠道</span><span class="metric-value">{{ allChannels.length }}</span></div>
         <div class="metric paper-card"><span class="metric-label">启用中</span><span class="metric-value">{{ enabledCount }}</span></div>
         <div class="metric paper-card"><span class="metric-label">默认渠道</span><span class="metric-value default-value">{{ defaultName }}</span></div>
         <div class="metric paper-card"><span class="metric-label">收款方式</span><span class="metric-value">{{ methodCount }}</span></div>
@@ -41,8 +41,8 @@
           <el-option label="启用" value="ENABLED" />
           <el-option label="停用" value="DISABLED" />
         </el-select>
-        <el-button type="primary" :loading="loading" @click="reloadChannels">查询</el-button>
-        <el-button @click="resetChannelQuery">重置</el-button>
+        <el-button type="primary" class="filter-btn" @click="reloadChannels">查询</el-button>
+        <el-button class="filter-btn" @click="resetChannelQuery">重置</el-button>
       </div>
 
       <div v-if="error" class="paper-card err-state">加载失败：{{ error }} <el-button link type="primary" @click="reloadChannels">重试</el-button></div>
@@ -79,14 +79,14 @@
         </el-table>
         <div class="pager">
           <el-pagination
-            v-model:current-page="channelQuery.page"
-            v-model:page-size="channelQuery.pageSize"
+            :current-page="channelQuery.page"
+            :page-size="channelQuery.pageSize"
             :total="channels.total"
             :page-sizes="[10, 20, 50]"
             layout="total, sizes, prev, pager, next"
             background
-            @current-change="loadChannels"
-            @size-change="reloadChannels"
+            @current-change="onChannelPageChange"
+            @size-change="onChannelSizeChange"
           />
         </div>
       </div>
@@ -122,14 +122,14 @@
     <template v-else-if="activeTab === 'logs'">
       <div class="filter-bar paper-card">
         <el-select v-model="logQuery.channelId" placeholder="渠道" clearable filterable style="width: 200px">
-          <el-option v-for="c in channels.list" :key="c.id" :label="c.name" :value="c.id" />
+          <el-option v-for="c in allChannels" :key="c.id" :label="c.name" :value="c.id" />
         </el-select>
         <el-select v-model="logQuery.level" placeholder="级别" clearable style="width: 130px">
           <el-option label="INFO" value="INFO" />
           <el-option label="WARN" value="WARN" />
           <el-option label="ERROR" value="ERROR" />
         </el-select>
-        <el-button type="primary" :loading="logsLoading" @click="reloadLogs">查询</el-button>
+        <el-button type="primary" class="filter-btn" @click="reloadLogs">查询</el-button>
       </div>
       <div v-if="logsLoading && !logsLoaded" class="paper-card loading-state">加载中…</div>
       <div v-else-if="logsError" class="paper-card err-state">加载失败：{{ logsError }} <el-button link type="primary" @click="reloadLogs">重试</el-button></div>
@@ -153,14 +153,14 @@
         </el-table>
         <div class="pager">
           <el-pagination
-            v-model:current-page="logQuery.page"
-            v-model:page-size="logQuery.pageSize"
+            :current-page="logQuery.page"
+            :page-size="logQuery.pageSize"
             :total="logs.total"
             :page-sizes="[10, 20, 50]"
             layout="total, sizes, prev, pager, next"
             background
-            @current-change="loadLogs"
-            @size-change="reloadLogs"
+            @current-change="onLogPageChange"
+            @size-change="onLogSizeChange"
           />
         </div>
       </div>
@@ -168,7 +168,9 @@
 
     <!-- 渠道详情弹窗 -->
     <el-dialog v-model="detailVisible" :title="detail?.channel.name || '渠道详情'" width="560px">
-      <template v-if="detail">
+      <div v-if="detailError" class="err-state">加载失败：{{ detailError }} <el-button link type="primary" @click="retryDetail">重试</el-button></div>
+      <div v-else-if="detailLoading">加载中…</div>
+      <template v-else-if="detail">
         <div class="detail-grid">
           <div><span class="detail-label">渠道编码</span><span class="mono">{{ detail.channel.code }}</span></div>
           <div><span class="detail-label">商户号</span><span class="mono">{{ detail.channel.merchantNo || '—' }}</span></div>
@@ -179,9 +181,8 @@
         </div>
         <div v-if="canRouteView" class="detail-routes">
           <h4>关联路由规则</h4>
-          <div v-if="detailLoading">加载中…</div>
-          <div v-else-if="detailRoutes.length === 0" class="hint">该渠道暂无关联路由规则</div>
-          <div v-for="r in detailRoutes" :key="r.id" class="route-brief">
+          <div v-if="detail.routes.length === 0" class="hint">该渠道暂无关联路由规则</div>
+          <div v-for="r in detail.routes" :key="r.id" class="route-brief">
             <span class="route-name">{{ r.name }}</span>
             <span class="mono route-cond">{{ r.triggerCondition || '无条件' }}</span>
             <span class="route-priority">P{{ r.priority ?? '—' }}</span>
@@ -196,7 +197,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { can } from '@/api/auth'
 import {
-  listChannels, getChannelDetail, getChannelRoutes, listRouteRules, listChannelLogs, feePercent,
+  listChannels, getChannelDetail, listRouteRules, listChannelLogs, feePercent,
   type ChannelVo, type ChannelDetailVo, type RouteRuleVo, type ChannelLogVo,
   type ChannelQuery, type ChannelLogQuery,
 } from '@/api/adminChannel'
@@ -212,28 +213,46 @@ const loading = ref(false)
 const loaded = ref(false)
 const error = ref('')
 
-const enabledCount = computed(() => channels.list.filter((c) => c.status === 'ENABLED').length)
-const defaultName = computed(() => channels.list.find((c) => c.isDefault)?.name || '—')
+// 全量渠道：用于指标口径与日志筛选下拉，避免受列表分页/关键字筛选影响（后端单页上限 200，渠道为配置类小数据量）
+const allChannels = ref<ChannelVo[]>([])
+async function loadAllChannels() {
+  try {
+    const res = await listChannels({ page: 1, pageSize: 200 })
+    allChannels.value = res.list
+  } catch {
+    allChannels.value = []
+  }
+}
+
+const enabledCount = computed(() => allChannels.value.filter((c) => c.status === 'ENABLED').length)
+const defaultName = computed(() => allChannels.value.find((c) => c.isDefault)?.name || '—')
 const methodCount = computed(() => {
   const set = new Set<string>()
-  channels.list.forEach((c) => (c.supportedMethods || '').split(',').forEach((m) => m.trim() && set.add(m.trim())))
+  allChannels.value.forEach((c) => (c.supportedMethods || '').split(',').forEach((m) => m.trim() && set.add(m.trim())))
   return set.size
 })
 
+// 请求序号：仅采纳最后一次请求的结果，避免并发请求旧响应覆盖新响应造成列表闪动
+let channelReqSeq = 0
 async function loadChannels() {
+  const seq = ++channelReqSeq
   loading.value = true
   error.value = ''
   try {
     const res = await listChannels({ ...channelQuery })
+    if (seq !== channelReqSeq) return // 已有更新的请求，丢弃过期响应
     channels.list = res.list
     channels.total = res.total
     loaded.value = true
   } catch (e: any) {
-    error.value = e?.message || '加载失败'
+    if (seq === channelReqSeq) error.value = e?.message || '加载失败'
   } finally {
-    loading.value = false
+    if (seq === channelReqSeq) loading.value = false
   }
 }
+// 分页器为受控模式：仅在此显式改页码/页大小并加载一次，避免 v-model 与 current-change 双重触发请求
+function onChannelPageChange(page: number) { channelQuery.page = page; loadChannels() }
+function onChannelSizeChange(size: number) { channelQuery.pageSize = size; channelQuery.page = 1; loadChannels() }
 function reloadChannels() { channelQuery.page = 1; loadChannels() }
 function resetChannelQuery() {
   channelQuery.keyword = ''
@@ -259,17 +278,22 @@ const logQuery = reactive<ChannelLogQuery>({ channelId: undefined, level: undefi
 const logsLoading = ref(false)
 const logsLoaded = ref(false)
 const logsError = ref('')
+let logReqSeq = 0
 async function loadLogs() {
+  const seq = ++logReqSeq
   logsLoading.value = true
   logsError.value = ''
   try {
     const res = await listChannelLogs({ ...logQuery })
+    if (seq !== logReqSeq) return
     logs.list = res.list
     logs.total = res.total
     logsLoaded.value = true
-  } catch (e: any) { logsError.value = e?.message || '加载失败' }
-  finally { logsLoading.value = false }
+  } catch (e: any) { if (seq === logReqSeq) logsError.value = e?.message || '加载失败' }
+  finally { if (seq === logReqSeq) logsLoading.value = false }
 }
+function onLogPageChange(page: number) { logQuery.page = page; loadLogs() }
+function onLogSizeChange(size: number) { logQuery.pageSize = size; logQuery.page = 1; loadLogs() }
 function reloadLogs() { logQuery.page = 1; loadLogs() }
 
 function logLevelClass(level: string): string {
@@ -279,22 +303,21 @@ function logLevelClass(level: string): string {
 // ---- 详情弹窗 ----
 const detailVisible = ref(false)
 const detail = ref<ChannelDetailVo | null>(null)
-const detailRoutes = ref<RouteRuleVo[]>([])
 const detailLoading = ref(false)
+const detailError = ref('')
+let detailRow: ChannelVo | null = null
 async function openDetail(row: ChannelVo) {
+  detailRow = row
   detailVisible.value = true
   detail.value = null
-  detailRoutes.value = []
-  try {
-    const d = await getChannelDetail(row.id)
-    detail.value = d
-    if (canRouteView) {
-      detailLoading.value = true
-      try { detailRoutes.value = await getChannelRoutes(row.id) } catch { /* 详情已加载，路由失败不阻断 */ }
-      finally { detailLoading.value = false }
-    }
-  } catch (e: any) { /* 弹窗保持空态 */ }
+  detailError.value = ''
+  detailLoading.value = true
+  // 详情接口已内嵌关联路由概要（字段与路由列表一致），无需再单独请求 /routes
+  try { detail.value = await getChannelDetail(row.id) }
+  catch (e: any) { detailError.value = e?.message || '加载失败' }
+  finally { detailLoading.value = false }
 }
+function retryDetail() { if (detailRow) openDetail(detailRow) }
 
 function switchTab(tab: 'list' | 'routes' | 'logs') {
   activeTab.value = tab
@@ -302,7 +325,7 @@ function switchTab(tab: 'list' | 'routes' | 'logs') {
   if (tab === 'logs' && !logsLoaded.value) loadLogs()
 }
 
-onMounted(() => { loadChannels() })
+onMounted(() => { loadChannels(); loadAllChannels() })
 </script>
 
 <style scoped>
@@ -327,6 +350,8 @@ h2 { font-family: var(--font-serif); font-size: 22px; font-weight: 500; margin: 
 .metric-value.default-value { font-size: 16px; color: var(--cinnabar); }
 
 .filter-bar { padding: 12px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+/* 固定宽度：避免按钮 loading 态图标出现/消失时宽度变化，推动相邻按钮造成抖动 */
+.filter-btn { width: 84px; flex: 0 0 auto; margin: 0; }
 .table-card { padding: 12px; }
 .pager { display: flex; justify-content: flex-end; padding-top: 12px; }
 .channel-name { font-weight: 600; margin-right: 6px; }

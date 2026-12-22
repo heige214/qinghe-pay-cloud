@@ -1,8 +1,8 @@
 -- ============================================================
 -- 渠道中心（03）可选演示数据 —— 不被任何脚本自动执行
 -- 用途：渠道相关三表默认空，执行本文件后可在页面看到演示效果
--- 执行方式（可选）：
---   mysql -uroot -proot qinghe_pay_cloud < backend/sql/seed-demo-channel.sql
+-- 执行方式（可选，务必指定 utf8mb4，否则 Windows 默认 GBK 客户端会导致中文乱码）：
+--   mysql --default-character-set=utf8mb4 -uroot -proot qinghe_pay_cloud < backend/sql/seed-demo-channel.sql
 -- 说明：INSERT IGNORE 幂等，重复执行不会产生重复数据；租户 T001。
 -- ============================================================
 
