@@ -52,7 +52,7 @@
       </section>
 
       <div class="columns">
-        <section class="paper-card batches">
+        <section id="settlement-batches" class="paper-card batches">
           <div class="section-head">
             <strong>结算批次</strong>
             <div class="filters">
@@ -75,7 +75,7 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="b in batches.list" :key="b.id" @click="openBatch(b.id)">
+                <tr v-for="b in batches.list" :key="b.id" :class="{ 'row-highlight': b.batchNo === highlightBatchNo }" @click="openBatch(b.id)">
                   <td class="mono batch-no-col">{{ b.batchNo }}</td>
                   <td>{{ b.subject }}</td>
                   <td>{{ cycleLabel(b.cycle) }}</td>
@@ -175,6 +175,7 @@
         <div class="modal paper-card">
           <div class="section-head"><strong>{{ ruleForm.id ? '编辑' : '新建' }}结算规则</strong><button type="button" class="btn ghost xs" @click="ruleEditOpen = false">关闭</button></div>
           <p class="modal-hint">规则保存到服务端，修改只对之后生成的批次生效，已生成批次不回改。每次改动留操作日志。</p>
+          <p v-if="ruleError" class="modal-error">{{ ruleError }}</p>
           <div class="form-grid">
             <label>规则名称<input v-model="ruleForm.name" placeholder="如：连锁门店 · 标准结算" /></label>
             <label>主体类型
@@ -218,7 +219,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { can } from '@/api/auth'
 import {
   settlementApi, fen2yuan, downloadExportCsv, saveCsv,
@@ -238,10 +239,12 @@ const diffTab = ref<'PENDING' | 'HANDLED'>('PENDING')
 const pendingCount = computed(() => overview.value?.diffCount ?? 0)
 const cycleFilter = ref('')
 const batchPage = ref(1)
+const highlightBatchNo = ref('')
 const selectedBatch = ref<BatchVo | null>(null)
 const exporting = ref(false)
 const ruleEditOpen = ref(false)
 const ruleSaving = ref(false)
+const ruleError = ref('')
 const emptyRuleForm = (): RuleSaveReq => ({
   name: '', subjectType: 'CHAIN_STORE', scopeType: 'ALL', scopeId: '',
   cycle: 'T1', cutoffTime: '09:00:00', triggerMode: 'AUTO', triggerExpr: '',
@@ -296,8 +299,15 @@ async function doGenerate() {
   if (!subjectType) return
   try {
     const b = await settlementApi.generateBatch({ subjectType })
-    flash(`已生成批次 ${b.batchNo}`)
+    // 新批次可能因当前周期筛选被隐藏，先复位到第一页并清除筛选，确保刚生成的批次可见
+    cycleFilter.value = ''
+    batchPage.value = 1
     await Promise.all([loadBatches(), settlementApi.overview().then(v => overview.value = v)])
+    highlightBatchNo.value = b.batchNo
+    flash(`已生成批次 ${b.batchNo}，已定位到列表首行`)
+    await nextTick()
+    document.getElementById('settlement-batches')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    window.setTimeout(() => { if (highlightBatchNo.value === b.batchNo) highlightBatchNo.value = '' }, 5000)
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 async function doConfirm(b: BatchVo) {
@@ -328,6 +338,7 @@ async function handleDiff(d: DiffVo) {
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 function openRuleEdit(it?: RuleItemVo) {
+  ruleError.value = ''
   if (it) {
     Object.assign(ruleForm, {
       id: it.id, name: it.name, subjectType: it.subjectType, scopeType: it.scopeType,
@@ -345,12 +356,15 @@ async function saveRule() {
   if (!['T0', 'T1', 'WEEKLY', 'MONTHLY'].includes(ruleForm.cycle)) { flash('周期须为 T0/T1/WEEKLY/MONTHLY'); return }
   if (ruleForm.minAmount < 0) { flash('最低结算金额不能为负'); return }
   ruleSaving.value = true
+  ruleError.value = ''
   try {
     await settlementApi.saveRule({ ...ruleForm })
     ruleEditOpen.value = false
     flash(ruleForm.id ? '结算规则已更新（对新批次生效）' : '结算规则已创建')
     await load() // 从服务端回显，真生效
-  } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
+  } catch (e) {
+    ruleError.value = e instanceof Error ? e.message : String(e)
+  }
   finally { ruleSaving.value = false }
 }
 async function doToggleRule(it: RuleItemVo) {
@@ -434,6 +448,8 @@ onMounted(load)
 table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
 .table-wrap table { min-width: 760px; }
 .batch-no-col { width: 190px; }
+.row-highlight td { background: rgba(178, 58, 46, 0.10); }
+.row-highlight td:first-child { box-shadow: inset 3px 0 0 var(--cinnabar); font-weight: 600; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 th { color: var(--ink-soft); font-weight: 500; }
 tbody tr { cursor: pointer; }
@@ -464,6 +480,7 @@ tbody tr:hover { background: var(--paper-deep); }
 .rule-ops .btn { padding: 2px 5px; font-size: 10px; margin-right: 2px; }
 .rule-note { font-size: 10px; color: var(--ink-faint); margin: 8px 0 0; line-height: 1.5; }
 .modal-hint { font-size: 11px; color: var(--ink-faint); line-height: 1.6; margin: 0 0 12px; }
+.modal-error { font-size: 12px; color: var(--danger); background: rgba(178, 58, 46, 0.08); border: 1px solid var(--danger); border-radius: 4px; padding: 8px 10px; margin: 0 0 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 @media (max-width: 1100px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

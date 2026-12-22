@@ -49,6 +49,8 @@ public class AdminSettlementService {
     private final AccountMapper accountMapper;
     private final StoreMapper storeMapper;
     private final SplitRecordMapper splitRecordMapper;
+    private final SysTenantMapper tenantMapper;
+    private final StoreOrderMapper storeOrderMapper;
 
     /** 导出任务内存态（演示可接受，重启失效）。 */
     private final Map<String, ExportTask> exportTasks = new ConcurrentHashMap<>();
@@ -57,7 +59,8 @@ public class AdminSettlementService {
                                   SettlementItemMapper itemMapper, ReconciliationBatchMapper reconBatchMapper,
                                   ReconciliationDiffMapper diffMapper, AuditLogMapper auditMapper,
                                   AuditService auditService, AccountMapper accountMapper, StoreMapper storeMapper,
-                                  SplitRecordMapper splitRecordMapper) {
+                                  SplitRecordMapper splitRecordMapper, SysTenantMapper tenantMapper,
+                                  StoreOrderMapper storeOrderMapper) {
         this.ruleMapper = ruleMapper;
         this.batchMapper = batchMapper;
         this.itemMapper = itemMapper;
@@ -68,6 +71,8 @@ public class AdminSettlementService {
         this.accountMapper = accountMapper;
         this.storeMapper = storeMapper;
         this.splitRecordMapper = splitRecordMapper;
+        this.tenantMapper = tenantMapper;
+        this.storeOrderMapper = storeOrderMapper;
     }
 
     // ==================== F6/F7/F8 结算规则 ====================
@@ -150,10 +155,13 @@ public class AdminSettlementService {
             // 唯一键预检：同租户+主体+范围已存在则友好拒绝（避免 DuplicateKeyException→50000）
             String scopeType = req.scopeType() == null ? "ALL" : req.scopeType().trim().toUpperCase();
             String scopeId = "ALL".equals(scopeType) ? null : req.scopeId();
-            long dup = ruleMapper.selectCount(new LambdaQueryWrapper<SettlementRule>()
+            LambdaQueryWrapper<SettlementRule> dupQuery = new LambdaQueryWrapper<SettlementRule>()
                     .eq(SettlementRule::getSubjectType, req.subjectType().trim().toUpperCase())
-                    .eq(SettlementRule::getScopeType, scopeType)
-                    .eq(SettlementRule::getScopeId, scopeId));
+                    .eq(SettlementRule::getScopeType, scopeType);
+            // eq(col, null) 会生成 scope_id = NULL（永远为假），必须用 isNull 才能匹配 ALL 范围
+            if (scopeId == null) dupQuery.isNull(SettlementRule::getScopeId);
+            else dupQuery.eq(SettlementRule::getScopeId, scopeId);
+            long dup = ruleMapper.selectCount(dupQuery);
             if (dup > 0) throw new BizException(ErrorCode.BAD_REQUEST, "该主体+适用范围的规则已存在，请编辑已有规则");
             r = new SettlementRule(); r.setId(newId("SR")); r.setTenantId("T001"); r.setCreatedAt(LocalDateTime.now());
         }
@@ -331,14 +339,37 @@ public class AdminSettlementService {
                 .stream().mapToLong(sr -> sr.getAmount() == null ? 0L : sr.getAmount()).sum();
     }
 
-    /** 定时批次：按规则 cycle + cutoff_time 触发；T1 每日 09:00 / T0 每日 22:30（演示：每 5 分钟扫描一次，同 period 幂等）。 */
+    /** 定时批次：按规则 cycle + cutoff_time 触发；T1 每日 09:00 / T0 每日 22:30（演示：每 5 分钟扫描一次，同 period 幂等）。
+     *  定时任务无登录上下文，必须逐租户注入上下文，否则 TenantLineInnerInterceptor 会把 tenant_id 写成空串，
+     *  批次落到空租户、后台看不到，也会绕过 (tenant_id,batch_no) 唯一键产生重复批次。 */
     @Scheduled(fixedDelayString = "${settlement.batch-interval-ms:300000}")
     public void scheduledBatch() {
+        List<SysTenant> tenants = tenantMapper.selectList(
+                new LambdaQueryWrapper<SysTenant>().eq(SysTenant::getStatus, 1));
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        for (SysTenant tenant : tenants) {
+            runAsSystemTenant(tenant.getId(), () -> {
+                try {
+                    generateBatch(new BatchCreateReq("CHAIN_STORE", yesterday.toString(), yesterday.toString(), null));
+                    generateBatch(new BatchCreateReq("SUB_MERCHANT", yesterday.toString(), yesterday.toString(), null));
+                } catch (Exception ignored) { /* 单租户失败不影响其他租户；下一轮幂等重试 */ }
+            });
+        }
+    }
+
+    /** 系统任务上下文：只补 tenant_id，不赋予任何登录权限，任务结束即清理，避免污染线程池。 */
+    private void runAsSystemTenant(String tenantId, Runnable task) {
+        StoreStaff system = new StoreStaff();
+        system.setId("SYSTEM");
+        system.setTenantId(tenantId);
+        system.setPortal("ADMIN");
+        system.setStatus(1);
+        AuthContext.set(system);
         try {
-            LocalDate yesterday = LocalDate.now().minusDays(1);
-            generateBatch(new BatchCreateReq("CHAIN_STORE", yesterday.toString(), yesterday.toString(), null));
-            generateBatch(new BatchCreateReq("SUB_MERCHANT", yesterday.toString(), yesterday.toString(), null));
-        } catch (Exception ignored) { /* 下一轮重试；幂等保证不重复 */ }
+            task.run();
+        } finally {
+            AuthContext.clear();
+        }
     }
 
     // ==================== F4/F5 到账 / 确认代发 ====================
@@ -359,28 +390,85 @@ public class AdminSettlementService {
     // ==================== F9/F10/F11 对账 ====================
 
     @Transactional
+    /** 对账差异演示口径（无真实渠道账单文件）：
+     *  平台账 = 对账日支付成功口径订单（SUCCESS/PARTIAL_REFUNDED/REFUNDED）实付合计；
+     *  渠道账按序模拟 LONG(渠道长款)/SHORT(平台短款)/FEE(手续费差异) 三类偏差，逐笔写 reconciliation_diffs；
+     *  账平的订单只计入金额汇总、不产生差异。当日样本不足 3 笔时取最近成功订单补足，确保三类可演示。
+     *  同 stat_date + channel_id 幂等，重复发起直接返回已有批次。 */
     public ReconBatchVo reconcile(ReconcileReq req) {
         if (req == null || !notBlank(req.statDate())) throw new BizException(ErrorCode.BAD_REQUEST, "stat_date 不能为空");
         LocalDate statDate = parseDate(req.statDate());
         String channelId = req.channelId();
-        String batchNo = "RC-" + statDate.format(DateTimeFormatter.ofPattern("yyyyMMdd")) + "-" + (channelId == null ? "ALL" : channelId);
-        List<ReconciliationBatch> exists = reconBatchMapper.selectList(
-                new LambdaQueryWrapper<ReconciliationBatch>().eq(ReconciliationBatch::getStatDate, statDate)
-                        .eq(ReconciliationBatch::getChannelId, channelId));
+        // channelId 可为空（不限定渠道），eq(col,null) 生成 = NULL 永远为假，须用 isNull 才能保证幂等
+        LambdaQueryWrapper<ReconciliationBatch> existQuery = new LambdaQueryWrapper<ReconciliationBatch>()
+                .eq(ReconciliationBatch::getStatDate, statDate);
+        if (channelId == null) existQuery.isNull(ReconciliationBatch::getChannelId);
+        else existQuery.eq(ReconciliationBatch::getChannelId, channelId);
+        List<ReconciliationBatch> exists = reconBatchMapper.selectList(existQuery);
         if (!exists.isEmpty()) return toReconBatchVo(exists.get(0));
 
+        // 平台账：对账日支付成功口径订单
+        List<StoreOrder> dayOrders = storeOrderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                .ge(StoreOrder::getCreatedAt, statDate.atStartOfDay())
+                .le(StoreOrder::getCreatedAt, statDate.atTime(23, 59, 59))
+                .in(StoreOrder::getStatus, "SUCCESS", "PARTIAL_REFUNDED", "REFUNDED")
+                .orderByDesc(StoreOrder::getCreatedAt));
+        List<StoreOrder> compared = new ArrayList<>(dayOrders);
+        if (compared.size() < 3) {
+            List<StoreOrder> recent = storeOrderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                    .in(StoreOrder::getStatus, "SUCCESS", "PARTIAL_REFUNDED", "REFUNDED")
+                    .orderByDesc(StoreOrder::getCreatedAt));
+            Set<String> seen = compared.stream().map(StoreOrder::getId).collect(Collectors.toSet());
+            for (StoreOrder o : recent) {
+                if (compared.size() >= 3) break;
+                if (!seen.contains(o.getId())) compared.add(o);
+            }
+        }
+
+        long platformAmount = 0L, channelAmount = 0L, diffCount = 0L;
+        List<ReconciliationDiff> newDiffs = new ArrayList<>();
+        String batchId = newId("RB");
+        String[] types = {"LONG", "SHORT", "FEE"};
+        for (int i = 0; i < compared.size(); i++) {
+            StoreOrder o = compared.get(i);
+            long platform = o.getAmount() == null ? 0L : o.getAmount();
+            long channel = platform;
+            if (i < 3) {
+                long delta = Math.max(100L, platform / 100); // 偏差至少 1 元、约 1%
+                if (i == 0) channel = platform + delta;                                   // LONG 渠道长款
+                else if (i == 1) channel = Math.max(0L, platform - delta);                 // SHORT 平台短款
+                else channel = Math.max(0L, platform - Math.max(50L, platform / 200));     // FEE 手续费口径
+                ReconciliationDiff d = new ReconciliationDiff();
+                d.setId(newId("RD"));
+                d.setBatchId(batchId);
+                d.setOrderNo(o.getOrderNo());
+                d.setDiffType(types[i]);
+                d.setPlatformAmount(platform);
+                d.setChannelAmount(channel);
+                d.setHandleStatus("PENDING");
+                d.setCreatedAt(LocalDateTime.now());
+                newDiffs.add(d);
+                diffCount++;
+            }
+            platformAmount += platform;
+            channelAmount += channel;
+        }
+
         ReconciliationBatch b = new ReconciliationBatch();
-        b.setId(newId("RB"));
+        b.setId(batchId);
         b.setStatDate(statDate);
         b.setChannelId(channelId);
-        b.setPlatformAmount(0L);
-        b.setChannelAmount(0L);
-        b.setDiffCount(0);
+        b.setPlatformAmount(platformAmount);
+        b.setChannelAmount(channelAmount);
+        b.setDiffCount((int) diffCount);
         b.setStatus("PENDING");
         b.setCreatedAt(LocalDateTime.now());
         reconBatchMapper.insert(b);
+        for (ReconciliationDiff d : newDiffs) diffMapper.insert(d);
         auditService.record("RECONCILE_CREATE", "reconciliation_batch", b.getId(),
-                Map.of("statDate", statDate.toString(), "channelId", channelId));
+                Map.of("statDate", statDate.toString(), "channelId", channelId == null ? "" : channelId,
+                        "diffCount", diffCount, "platformAmount", platformAmount, "channelAmount", channelAmount,
+                        "note", "演示口径：平台账取订单实付，渠道账按序模拟三类差异"));
         return toReconBatchVo(b);
     }
 
@@ -535,8 +623,10 @@ public class AdminSettlementService {
     }
 
     private ReconBatchVo toReconBatchVo(ReconciliationBatch b) {
+        // channelId 可为空（对账不限定渠道），Map.of() 的 get(null) 会抛 NPE，须先判空
+        String channelId = b.getChannelId();
         return new ReconBatchVo(b.getId(), b.getStatDate() == null ? null : b.getStatDate().toString(),
-                b.getChannelId(), channelNames().get(b.getChannelId()), b.getPlatformAmount(),
+                channelId, channelId == null ? null : channelNames().get(channelId), b.getPlatformAmount(),
                 b.getChannelAmount(), b.getDiffCount(), b.getStatus(), TimeUtil.fmt(b.getCreatedAt()));
     }
 

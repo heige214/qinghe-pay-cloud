@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.3.2
+  version: 1.3.3
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）→ 规则可配置化版 v1.3.3（2026-12-22）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
     v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
     新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
@@ -14,6 +14,10 @@ info:
     追加批次到账/手动触发/导出任务/总览 4 端点与 2 schema；状态映射：库值 PENDING/CONFIRMED/PAID 内部流转，
     DTO 增 statusLabel 展示（在途结算 / 已到账），冻结 schema Settlement.status（PENDING/SETTLED/FAILED）不改；
     到账时间由 audit_log 的 SETTLEMENT_CONFIRM 成功事件派生，不落库。
+    v1.3.3：结算规则可配置化——追加 POST /settlement-rules、PATCH /settlement-rules/{id}/status、
+    DELETE /settlement-rules/{id} 与导出下载端点，RuleItemVo/RuleSaveReq schema；规则存服务端并快照进批次；
+    修正 F9 发起对账——按 stat_date + channel_id 逐笔比对，生成 LONG/SHORT/FEE 三类差异写入 reconciliation_diffs，
+    汇总 diff_count/platform_amount/channel_amount（演示口径：平台账取订单实付，渠道账按序模拟三类偏差）。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
