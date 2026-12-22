@@ -82,6 +82,34 @@ export interface AdminDeviceQuery {
   pageSize?: number
 }
 
+export interface AdminStorePayload {
+  code: string
+  name: string
+  type?: string
+  address?: string | null
+  regionId?: string | null
+  status?: string | null
+}
+
+export interface AdminStoreMemberCreatePayload {
+  realName: string
+  phone: string
+  inStoreRole: string
+}
+
+export interface AdminStoreMemberUpdatePayload {
+  inStoreRole?: string
+  status?: number
+}
+
+export interface AdminDevicePayload {
+  storeId: string
+  name: string
+  type: string
+  code: string
+  status?: string | null
+}
+
 function withQuery(path: string, params: Record<string, string | number | undefined | null>): string {
   const sp = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -135,4 +163,71 @@ export function fetchAdminDevices(params: AdminDeviceQuery = {}): Promise<AdminP
 
 export function fetchAdminDeviceEvents(deviceId: string): Promise<AdminTerminalEvent[]> {
   return http<AdminTerminalEvent[]>(`/admin/devices/${encodeURIComponent(deviceId)}/events`)
+}
+
+// ---------------- 写接口 ----------------
+
+export function createAdminStore(payload: AdminStorePayload): Promise<AdminStoreDetail> {
+  return http<AdminStoreDetail>('/admin/stores', { method: 'POST', body: payload })
+}
+
+export function updateAdminStore(id: string, payload: AdminStorePayload): Promise<AdminStoreDetail> {
+  return http<AdminStoreDetail>(`/admin/stores/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+  })
+}
+
+export function deleteAdminStore(id: string): Promise<void> {
+  return http<void>(`/admin/stores/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function createAdminStoreMember(
+  storeId: string,
+  payload: AdminStoreMemberCreatePayload,
+): Promise<AdminStoreMemberItem> {
+  return http<AdminStoreMemberItem>(`/admin/stores/${encodeURIComponent(storeId)}/members`, {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export function updateAdminStoreMember(
+  storeId: string,
+  userId: string,
+  payload: AdminStoreMemberUpdatePayload,
+): Promise<AdminStoreMemberItem> {
+  return http<AdminStoreMemberItem>(
+    `/admin/stores/${encodeURIComponent(storeId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'PATCH', body: payload },
+  )
+}
+
+export function deleteAdminStoreMember(storeId: string, userId: string): Promise<void> {
+  return http<void>(
+    `/admin/stores/${encodeURIComponent(storeId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function createAdminDevice(payload: AdminDevicePayload): Promise<AdminDeviceItem> {
+  return http<AdminDeviceItem>('/admin/devices', { method: 'POST', body: payload })
+}
+
+export function updateAdminDevice(id: string, payload: AdminDevicePayload): Promise<AdminDeviceItem> {
+  return http<AdminDeviceItem>(`/admin/devices/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+  })
+}
+
+export function deleteAdminDevice(id: string): Promise<void> {
+  return http<void>(`/admin/devices/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function updateAdminDeviceStatus(id: string, status: string): Promise<AdminDeviceItem> {
+  return http<AdminDeviceItem>(`/admin/devices/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: { status },
+  })
 }

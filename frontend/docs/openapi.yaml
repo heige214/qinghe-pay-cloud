@@ -2824,6 +2824,27 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminMemberPage" }
+    post:
+      tags: [会员与商品]
+      summary: 新增会员（手机号唯一，写审计日志）
+      x-required-permission: member:info:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberItem；手机号已存在返回 30001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberItem" }
 
   /admin/member-levels:
     get:
@@ -2896,6 +2917,27 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminProductPage" }
+    post:
+      tags: [会员与商品]
+      summary: 新增商品（名称唯一，自动关联营业中门店，写审计日志）
+      x-required-permission: product:info:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminProductSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductItem；名称重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminProductItem" }
 
   /admin/products/{id}/stores:
     get:
@@ -2917,7 +2959,31 @@ paths:
                       data:
                         type: array
                         items: { $ref: "#/components/schemas/AdminProductStore" }
-
+    put:
+      tags: [会员与商品]
+      summary: 全量调整商品适用门店（写审计日志）
+      x-required-permission: product:store:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminProductStoresUpdateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductStore 数组；门店不存在返回 30000，商品不存在返回 30005
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminProductStore" }
 
   /admin/reports/overview:
     get:
@@ -3003,6 +3069,27 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminStorePage" }
+    post:
+      tags: [门店与终端]
+      summary: 新增门店（编码唯一，写审计日志）
+      x-required-permission: store:info:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminStoreSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreDetail；编码重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreDetail" }
 
   /admin/stores/{id}:
     get:
@@ -3025,6 +3112,42 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminStoreDetail" }
+    put:
+      tags: [门店与终端]
+      summary: 编辑门店（编码唯一，写审计日志）
+      x-required-permission: store:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminStoreSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreDetail；编码重复返回 10001，门店不存在返回 30000
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreDetail" }
+    delete:
+      tags: [门店与终端]
+      summary: 删除门店（存在成员 / 订单 / 设备 / 商品适用关系时禁止删除）
+      x-required-permission: store:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；存在关联数据返回 10001，门店不存在返回 30000
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
 
   /admin/stores/{id}/members:
     get:
@@ -3053,6 +3176,29 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminStoreMemberPage" }
+    post:
+      tags: [门店与终端]
+      summary: 新增门店成员（同时写 sys_user / store_members / sys_user_role，初始密码 123456）
+      x-required-permission: org:store:member:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminStoreMemberCreateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreMemberItem；手机号已存在返回 30001，门店不存在返回 30000
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreMemberItem" }
 
   /admin/devices:
     get:
@@ -3090,6 +3236,27 @@ paths:
                   - type: object
                     properties:
                       data: { $ref: "#/components/schemas/AdminDevicePage" }
+    post:
+      tags: [门店与终端]
+      summary: 新增终端设备（编号唯一，写审计日志）
+      x-required-permission: device:info:update
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminDeviceSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminDeviceItem；编号重复返回 10001，门店不存在返回 30000
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminDeviceItem" }
 
   /admin/devices/{id}/events:
     get:
@@ -3626,6 +3793,294 @@ paths:
           content:
             text/csv:
               schema: { type: string }
+
+  # ============================================================
+  # 管理后台 07/08 CRUD 写入接口追加（2026-12-22）
+  # ============================================================
+
+  /admin/stores/{storeId}/members/{userId}:
+    patch:
+      tags: [门店与终端]
+      summary: 编辑门店成员角色 / 状态（不能移除或降级最后一名店长）
+      x-required-permission: org:store:member:edit
+      x-portal: ADMIN
+      parameters:
+        - { name: storeId, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminStoreMemberUpdateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminStoreMemberItem；成员不存在返回 30032，最后一名店长返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminStoreMemberItem" }
+    delete:
+      tags: [门店与终端]
+      summary: 移除门店成员（不能移除最后一名店长）
+      x-required-permission: org:store:member:edit
+      x-portal: ADMIN
+      parameters:
+        - { name: storeId, in: path, required: true, schema: { type: string } }
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 成功；成员不存在返回 30032，最后一名店长返回 10001
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/devices/{id}:
+    put:
+      tags: [门店与终端]
+      summary: 编辑终端设备（编号唯一，写审计日志）
+      x-required-permission: device:info:update
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminDeviceSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminDeviceItem；设备不存在返回 30031
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminDeviceItem" }
+    delete:
+      tags: [门店与终端]
+      summary: 删除终端设备（连带删除 terminal_events）
+      x-required-permission: device:info:update
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；设备不存在返回 30031
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/devices/{id}/status:
+    patch:
+      tags: [门店与终端]
+      summary: 更新设备状态（ONLINE / OFFLINE / DISABLED）
+      x-required-permission: device:info:update
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminDeviceStatusReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminDeviceItem；状态非法返回 10001，设备不存在返回 30031
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminDeviceItem" }
+
+  /admin/members/{id}:
+    put:
+      tags: [会员与商品]
+      summary: 编辑会员（写审计日志）
+      x-required-permission: member:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberItem；手机号重复返回 30001，会员不存在返回 30004
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberItem" }
+    delete:
+      tags: [会员与商品]
+      summary: 软注销会员（status=0，要求储值余额为 0，不删除储值流水）
+      x-required-permission: member:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为注销后的 AdminMemberItem；余额不为 0 返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberItem" }
+
+  /admin/members/{id}/recharge:
+    post:
+      tags: [会员与商品]
+      summary: 会员储值充值（单笔 >0 且 ≤100000 分，写 member_wallet_transactions，支持幂等键）
+      x-required-permission: member:balance:recharge
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberRechargeReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberItem；金额非法返回 10001，会员不存在返回 30004
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberItem" }
+
+  /admin/members/{id}/level:
+    put:
+      tags: [会员与商品]
+      summary: 调整会员等级（写审计日志）
+      x-required-permission: member:level:discount:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberLevelAssignReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberItem；等级不存在返回 10001，会员不存在返回 30004
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberItem" }
+
+  /admin/member-levels/{id}:
+    put:
+      tags: [会员与商品]
+      summary: 编辑会员等级定义（名称唯一，折扣率 1-100 整数，写审计日志）
+      x-required-permission: member:level:discount:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberLevelUpdateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminMemberLevel；等级不存在返回 30033
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminMemberLevel" }
+
+  /admin/products/{id}:
+    put:
+      tags: [会员与商品]
+      summary: 编辑商品（名称唯一，写审计日志）
+      x-required-permission: product:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminProductSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductItem；名称重复返回 10001，商品不存在返回 30005
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminProductItem" }
+    delete:
+      tags: [会员与商品]
+      summary: 删除商品（被订单明细引用时禁止删除，只能下架）
+      x-required-permission: product:info:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；被订单引用返回 10001，商品不存在返回 30005
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/products/{id}/status:
+    patch:
+      tags: [会员与商品]
+      summary: 商品上下架（ON / OFF，写审计日志）
+      x-required-permission: product:info:publish
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminProductStatusReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminProductItem；状态非法返回 10001，商品不存在返回 30005
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminProductItem" }
 
 components:
   securitySchemes:
@@ -4456,3 +4911,110 @@ components:
         paidAt: { type: string }
         operatorName: { type: string, nullable: true }
         batchNo: { type: string, nullable: true }
+
+    # ---------- 管理后台 07/08 CRUD 写请求（2026-12-22 追加） ----------
+
+    AdminStoreSaveReq:
+      type: object
+      description: 门店新增 / 编辑请求体
+      required: [code, name]
+      properties:
+        code: { type: string, description: 门店编码，租户内唯一 }
+        name: { type: string }
+        type: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        regionId: { type: string, nullable: true }
+        status: { type: string, enum: [OPEN, CLOSED, SUSPENDED] }
+
+    AdminStoreMemberCreateReq:
+      type: object
+      description: 新增门店成员（初始密码 123456）
+      required: [realName, phone, inStoreRole]
+      properties:
+        realName: { type: string }
+        phone: { type: string, description: 同时作为登录账号，租户内唯一 }
+        inStoreRole: { type: string, enum: [MANAGER, CLERK] }
+
+    AdminStoreMemberUpdateReq:
+      type: object
+      description: 编辑门店成员角色 / 状态
+      properties:
+        inStoreRole: { type: string, enum: [MANAGER, CLERK] }
+        status: { type: integer, enum: [0, 1] }
+
+    AdminDeviceSaveReq:
+      type: object
+      description: 终端设备新增 / 编辑请求体
+      required: [storeId, name, type, code]
+      properties:
+        storeId: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [POS, QRCODE, TABLET, PAD, PRINTER] }
+        code: { type: string, description: 设备编号，租户内唯一 }
+        status: { type: string, enum: [ONLINE, OFFLINE, DISABLED] }
+
+    AdminDeviceStatusReq:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ONLINE, OFFLINE, DISABLED] }
+
+    AdminMemberSaveReq:
+      type: object
+      description: 会员新增 / 编辑请求体
+      required: [name, phone]
+      properties:
+        name: { type: string }
+        phone: { type: string }
+        memberNo: { type: string, nullable: true, description: 留空时新增自动生成、编辑保持原值 }
+        levelId: { type: string, nullable: true }
+        storeId: { type: string, nullable: true }
+
+    AdminMemberRechargeReq:
+      type: object
+      required: [amount]
+      properties:
+        amount: { type: integer, format: int64, minimum: 1, maximum: 100000, description: 充值金额（分），>0 且 ≤100000 }
+        idempotencyKey: { type: string, nullable: true, maxLength: 128, description: 幂等键，重复提交不重复入账 }
+
+    AdminMemberLevelAssignReq:
+      type: object
+      required: [levelId]
+      properties:
+        levelId: { type: string }
+
+    AdminMemberLevelUpdateReq:
+      type: object
+      required: [name, discountRate]
+      properties:
+        name: { type: string }
+        discountRate: { type: integer, minimum: 1, maximum: 100, description: 折扣率百分比整数（95=95 折） }
+        upgradeCondition: { type: string, nullable: true }
+
+    AdminProductSaveReq:
+      type: object
+      required: [name, price]
+      properties:
+        name: { type: string }
+        category: { type: string, nullable: true }
+        price: { type: integer, format: int64, minimum: 0, description: 售价（分） }
+        color: { type: string, nullable: true }
+        sortNo: { type: integer }
+        spec: { type: string, nullable: true }
+        imageUrl: { type: string, nullable: true }
+        status: { type: string, enum: [ON, OFF], description: 仅新增时生效，默认 ON }
+
+    AdminProductStatusReq:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ON, OFF] }
+
+    AdminProductStoresUpdateReq:
+      type: object
+      required: [storeIds]
+      properties:
+        storeIds:
+          type: array
+          description: 全量覆盖商品适用门店
+          items: { type: string }

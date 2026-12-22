@@ -3,9 +3,26 @@
     <div class="page-head">
       <div>
         <h2>会员与商品</h2>
-        <p>青禾支付云 · 管理后台只读视图</p>
+        <p>青禾支付云 · 管理后台会员与商品管理</p>
       </div>
-      <span class="readonly-tag">只读</span>
+      <div class="head-actions">
+        <template v-if="activeTab === 'member' && canMember">
+          <button v-if="canLevelEdit" type="button" class="btn" @click="openLevelSettings">
+            等级设置
+          </button>
+          <button v-if="canMemberEdit" type="button" class="btn primary" @click="openMemberCreate">
+            新增会员
+          </button>
+        </template>
+        <button
+          v-if="activeTab === 'product' && canProduct && canProductEdit"
+          type="button"
+          class="btn primary"
+          @click="openProductCreate"
+        >
+          新增商品
+        </button>
+      </div>
     </div>
 
     <div v-if="!canMember && !canProduct" class="state-card paper-card">
@@ -77,7 +94,36 @@
               <strong>{{ selectedMember.name }}</strong>
               <span class="detail-sub">{{ selectedMember.memberNo }} · {{ selectedMember.phone }}</span>
             </div>
-            <button type="button" class="link-btn" @click="closeMemberDetail">收起</button>
+            <div class="detail-head-actions">
+              <button
+                v-if="canRecharge"
+                type="button"
+                class="btn sm primary"
+                @click="openRecharge(selectedMember)"
+              >
+                充值
+              </button>
+              <button
+                v-if="canLevelEdit"
+                type="button"
+                class="btn sm"
+                @click="openLevelAssign(selectedMember)"
+              >
+                改等级
+              </button>
+              <button v-if="canMemberEdit" type="button" class="btn sm" @click="openMemberEdit(selectedMember)">
+                编辑
+              </button>
+              <button
+                v-if="canMemberEdit"
+                type="button"
+                class="btn sm danger"
+                @click="handleDeleteMember(selectedMember)"
+              >
+                注销
+              </button>
+              <button type="button" class="link-btn" @click="closeMemberDetail">收起</button>
+            </div>
           </div>
           <dl class="detail-grid">
             <div>
@@ -214,6 +260,23 @@
                         >
                           储值流水
                         </button>
+                        <button v-if="canRecharge" type="button" class="btn sm" @click="openRecharge(m)">
+                          充值
+                        </button>
+                        <button v-if="canLevelEdit" type="button" class="btn sm" @click="openLevelAssign(m)">
+                          改等级
+                        </button>
+                        <button v-if="canMemberEdit" type="button" class="btn sm" @click="openMemberEdit(m)">
+                          编辑
+                        </button>
+                        <button
+                          v-if="canMemberEdit"
+                          type="button"
+                          class="btn sm danger"
+                          @click="handleDeleteMember(m)"
+                        >
+                          注销
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -278,7 +341,17 @@
               <strong>「{{ selectedProduct.name }}」适用门店</strong>
               <span class="detail-sub">商品编号 {{ selectedProduct.id }}</span>
             </div>
-            <button type="button" class="link-btn" @click="selectedProduct = null">收起</button>
+            <div class="detail-head-actions">
+              <button
+                v-if="canProductStoreEdit && selectedProduct"
+                type="button"
+                class="btn sm"
+                @click="openProductStoresEdit(selectedProduct)"
+              >
+                调整适用门店
+              </button>
+              <button type="button" class="link-btn" @click="selectedProduct = null">收起</button>
+            </div>
           </div>
           <div v-if="storesLoading" class="inline-loading">
             <span class="spinner small" />
@@ -323,7 +396,7 @@
                     <th class="right">排序</th>
                     <th>状态</th>
                     <th>创建时间</th>
-                    <th v-if="canProductStores">操作</th>
+                    <th v-if="canProductStores || canProductStoreEdit || canProductEdit || canPublish">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -342,10 +415,39 @@
                       </span>
                     </td>
                     <td class="muted">{{ p.createdAt || '—' }}</td>
-                    <td v-if="canProductStores">
-                      <button type="button" class="btn sm" @click="openProductStores(p)">
-                        {{ selectedProduct?.id === p.id ? '收起门店' : '适用门店' }}
-                      </button>
+                    <td v-if="canProductStores || canProductStoreEdit || canProductEdit || canPublish">
+                      <div class="row-actions">
+                        <button
+                          v-if="canProductStores"
+                          type="button"
+                          class="btn sm"
+                          @click="openProductStores(p)"
+                        >
+                          {{ selectedProduct?.id === p.id ? '收起门店' : '适用门店' }}
+                        </button>
+                        <button
+                          v-if="canProductStoreEdit"
+                          type="button"
+                          class="btn sm"
+                          @click="openProductStoresEdit(p)"
+                        >
+                          调整门店
+                        </button>
+                        <button v-if="canProductEdit" type="button" class="btn sm" @click="openProductEdit(p)">
+                          编辑
+                        </button>
+                        <button v-if="canPublish" type="button" class="btn sm" @click="toggleProductStatus(p)">
+                          {{ p.status === 'ON' ? '下架' : '上架' }}
+                        </button>
+                        <button
+                          v-if="canProductEdit"
+                          type="button"
+                          class="btn sm danger"
+                          @click="handleDeleteProduct(p)"
+                        >
+                          删除
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -376,23 +478,258 @@
         </div>
       </section>
     </template>
+
+    <!-- 会员新增 / 编辑弹窗 -->
+    <div v-if="memberModalOpen" class="modal-mask" @click.self="memberModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>{{ memberModalMode === 'create' ? '新增会员' : '编辑会员' }}</strong>
+          <button type="button" class="link-btn" @click="memberModalOpen = false">关闭</button>
+        </div>
+        <p v-if="memberModalError" class="modal-error">{{ memberModalError }}</p>
+        <div class="form-grid">
+          <label>姓名<input v-model="memberForm.name" placeholder="会员姓名" /></label>
+          <label>手机号<input v-model="memberForm.phone" placeholder="手机号" /></label>
+          <label>会员号<input v-model="memberForm.memberNo" placeholder="留空自动生成" /></label>
+          <label v-if="levels.length || memberLegacyLevelLabel">
+            会员等级
+            <select v-model="memberForm.levelId">
+              <option value="">不设置等级</option>
+              <option
+                v-if="
+                  memberLegacyLevelLabel &&
+                  memberForm.levelId &&
+                  !levels.some((l) => l.id === memberForm.levelId)
+                "
+                :value="memberForm.levelId"
+              >
+                {{ memberLegacyLevelLabel }}
+              </option>
+              <option v-for="lv in levels" :key="lv.id" :value="lv.id">
+                {{ lv.name }}{{ lv.discountRate != null ? `（${lv.discountRate}%）` : '' }}
+              </option>
+            </select>
+          </label>
+          <label class="span-2">
+            归属门店
+            <select v-model="memberForm.storeId">
+              <option value="">不归属门店</option>
+              <option v-for="s in storeOptions" :key="s.id" :value="s.id">
+                {{ s.name }}（{{ s.code }}）
+              </option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="memberModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitMemberForm">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 储值充值弹窗 -->
+    <div v-if="rechargeModalOpen && rechargeTarget" class="modal-mask" @click.self="rechargeModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>会员储值充值</strong>
+          <button type="button" class="link-btn" @click="rechargeModalOpen = false">关闭</button>
+        </div>
+        <p class="modal-hint">
+          {{ rechargeTarget.name }}（{{ rechargeTarget.phone }}） · 当前余额
+          {{ fenToYuan(rechargeTarget.balance) }} · 单笔充值 &gt; 0 且 ≤ 1000 元，充值后写入储值流水。
+        </p>
+        <p v-if="rechargeError" class="modal-error">{{ rechargeError }}</p>
+        <div class="form-grid">
+          <label class="span-2">
+            充值金额（元）
+            <input v-model="rechargeYuan" type="number" min="0.01" max="1000" step="0.01" placeholder="如 100.00" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="rechargeModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitRecharge">
+            {{ modalSaving ? '充值中…' : '确认充值' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 会员等级调整弹窗 -->
+    <div v-if="levelAssignOpen && levelAssignTarget" class="modal-mask" @click.self="levelAssignOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>调整会员等级</strong>
+          <button type="button" class="link-btn" @click="levelAssignOpen = false">关闭</button>
+        </div>
+        <p class="modal-hint">
+          {{ levelAssignTarget.name }}（{{ levelAssignTarget.memberNo }}） · 当前等级
+          {{ levelAssignTarget.levelName || '—' }}
+        </p>
+        <p v-if="levelAssignError" class="modal-error">{{ levelAssignError }}</p>
+        <div class="form-grid">
+          <label class="span-2">
+            目标等级
+            <select v-model="levelAssignValue">
+              <option value="">请选择等级</option>
+              <option v-for="lv in levels" :key="lv.id" :value="lv.id">
+                {{ lv.name }}{{ lv.discountRate != null ? `（折扣率 ${lv.discountRate}%）` : '' }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="levelAssignOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitLevelAssign">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 会员等级定义设置弹窗 -->
+    <div v-if="levelSettingsOpen" class="modal-mask" @click.self="levelSettingsOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>会员等级设置</strong>
+          <button type="button" class="link-btn" @click="levelSettingsOpen = false">关闭</button>
+        </div>
+        <p class="modal-hint">编辑等级名称、折扣率（1-100，95=95 折）与升级条件，保存后写入操作日志。</p>
+        <p v-if="levelSettingsError" class="modal-error">{{ levelSettingsError }}</p>
+        <div class="form-grid">
+          <label class="span-2">
+            选择等级
+            <select v-model="levelSettingsId" @change="onLevelSettingsSelect">
+              <option value="">请选择等级</option>
+              <option v-for="lv in levels" :key="lv.id" :value="lv.id">{{ lv.name }}</option>
+            </select>
+          </label>
+          <label>等级名称<input v-model="levelSettingsForm.name" placeholder="如 金卡" /></label>
+          <label>
+            折扣率（%）
+            <input v-model="levelSettingsForm.discountRate" type="number" min="1" max="100" step="1" />
+          </label>
+          <label class="span-2">
+            升级条件
+            <input v-model="levelSettingsForm.upgradeCondition" placeholder="如 累计消费满 2000 元" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="levelSettingsOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitLevelSettings">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 商品新增 / 编辑弹窗 -->
+    <div v-if="productModalOpen" class="modal-mask" @click.self="productModalOpen = false">
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>{{ productModalMode === 'create' ? '新增商品' : '编辑商品' }}</strong>
+          <button type="button" class="link-btn" @click="productModalOpen = false">关闭</button>
+        </div>
+        <p class="modal-hint">售价按元输入，提交时换算为分；新增商品会自动关联当前营业中的门店。</p>
+        <p v-if="productModalError" class="modal-error">{{ productModalError }}</p>
+        <div class="form-grid">
+          <label>商品名称<input v-model="productForm.name" placeholder="如 茉莉奶绿" /></label>
+          <label>分类<input v-model="productForm.category" placeholder="如 茶饮" /></label>
+          <label>
+            售价（元）
+            <input v-model="productForm.priceYuan" type="number" min="0" step="0.01" placeholder="如 18.00" />
+          </label>
+          <label>排序号<input v-model.number="productForm.sortNo" type="number" step="1" /></label>
+          <label>规格<input v-model="productForm.spec" placeholder="如 500ml" /></label>
+          <label>色块<input v-model="productForm.color" placeholder="#cfe0c3" /></label>
+          <label class="span-2">图片地址<input v-model="productForm.imageUrl" placeholder="可选" /></label>
+          <label v-if="productModalMode === 'create'">
+            上架状态
+            <select v-model="productForm.status">
+              <option value="ON">上架</option>
+              <option value="OFF">下架</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="productModalOpen = false">取消</button>
+          <button type="button" class="btn primary" :disabled="modalSaving" @click="submitProductForm">
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 商品适用门店调整弹窗 -->
+    <div
+      v-if="productStoresModalOpen && productStoresTarget"
+      class="modal-mask"
+      @click.self="productStoresModalOpen = false"
+    >
+      <div class="modal paper-card">
+        <div class="modal-head">
+          <strong>调整「{{ productStoresTarget.name }}」适用门店</strong>
+          <button type="button" class="link-btn" @click="productStoresModalOpen = false">关闭</button>
+        </div>
+        <p v-if="productStoresError" class="modal-error">{{ productStoresError }}</p>
+        <div v-if="productStoresLoading" class="inline-loading">
+          <span class="spinner small" />
+          <span>正在加载适用门店…</span>
+        </div>
+        <div v-else class="check-grid">
+          <label v-for="s in storeOptions" :key="s.id" class="check-item">
+            <input v-model="productStoresSelected" type="checkbox" :value="s.id" />
+            <span>{{ s.name }}（{{ s.code }}）</span>
+          </label>
+          <div v-if="!storeOptions.length" class="inline-empty">暂无可选门店</div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" @click="productStoresModalOpen = false">取消</button>
+          <button
+            type="button"
+            class="btn primary"
+            :disabled="modalSaving || productStoresLoading"
+            @click="submitProductStoresEdit"
+          >
+            {{ modalSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { ApiError } from '@/api/http'
 import { can } from '@/api/auth'
 import {
+  createAdminMember,
+  createAdminProduct,
+  deleteAdminMember,
+  deleteAdminProduct,
   fetchAdminMemberLevels,
   fetchAdminMemberWalletTransactions,
   fetchAdminMembers,
   fetchAdminProductStores,
   fetchAdminProducts,
+  fetchAdminStoreOptions,
+  rechargeAdminMember,
+  updateAdminMember,
+  updateAdminMemberLevel,
+  updateAdminMemberLevelDef,
+  updateAdminProduct,
+  updateAdminProductStatus,
+  updateAdminProductStores,
   type AdminMemberItem,
   type AdminMemberLevel,
+  type AdminMemberPayload,
   type AdminProductItem,
+  type AdminProductPayload,
   type AdminProductStore,
+  type AdminStoreOption,
   type AdminWalletTransaction,
 } from '@/api/adminMemberProduct'
 
@@ -405,6 +742,12 @@ const canProduct = computed(() => can('product:info:view'))
 const canLevels = computed(() => can('member:level:view'))
 const canWallet = computed(() => can('member:record:view'))
 const canProductStores = computed(() => can('product:store:view'))
+const canMemberEdit = computed(() => can('member:info:edit'))
+const canRecharge = computed(() => can('member:balance:recharge'))
+const canLevelEdit = computed(() => can('member:level:discount:edit'))
+const canProductEdit = computed(() => can('product:info:edit'))
+const canPublish = computed(() => can('product:info:publish'))
+const canProductStoreEdit = computed(() => can('product:store:edit'))
 
 const activeTab = ref<TabKey>('member')
 
@@ -611,6 +954,476 @@ async function openProductStores(product: AdminProductItem, force = false) {
     storesError.value = errorText(e, '适用门店加载失败')
   } finally {
     storesLoading.value = false
+  }
+}
+
+// ---------------- 写操作公共状态 ----------------
+const modalSaving = ref(false)
+const storeOptions = ref<AdminStoreOption[]>([])
+
+async function ensureStoreOptions() {
+  if (storeOptions.value.length) return
+  try {
+    storeOptions.value = await fetchAdminStoreOptions()
+  } catch {
+    storeOptions.value = []
+  }
+}
+
+function syncSelectedMember() {
+  if (!selectedMember.value) return
+  const found = members.value.find((m) => m.id === selectedMember.value?.id)
+  selectedMember.value = found ?? null
+  if (!found) {
+    walletList.value = []
+    walletError.value = ''
+    walletLoaded.value = false
+  }
+}
+
+function syncSelectedProduct() {
+  if (!selectedProduct.value) return
+  const found = products.value.find((p) => p.id === selectedProduct.value?.id)
+  selectedProduct.value = found ?? null
+  if (!found) {
+    storesList.value = []
+    storesError.value = ''
+  }
+}
+
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `RECHARGE:${crypto.randomUUID()}`
+  }
+  return `RECHARGE:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+// ---------------- 会员新增 / 编辑 / 注销 ----------------
+const memberModalOpen = ref(false)
+const memberModalMode = ref<'create' | 'edit'>('create')
+const memberModalError = ref('')
+const memberLegacyLevelName = ref('')
+const memberForm = reactive({
+  id: '',
+  name: '',
+  phone: '',
+  memberNo: '',
+  levelId: '',
+  storeId: '',
+})
+const memberLegacyLevelLabel = computed(() => {
+  const id = memberForm.levelId
+  if (!id || levels.value.some((lv) => lv.id === id)) return ''
+  return memberLegacyLevelName.value || id
+})
+
+function openMemberCreate() {
+  memberModalMode.value = 'create'
+  memberModalError.value = ''
+  memberLegacyLevelName.value = ''
+  Object.assign(memberForm, { id: '', name: '', phone: '', memberNo: '', levelId: '', storeId: '' })
+  memberModalOpen.value = true
+  ensureStoreOptions()
+}
+
+function openMemberEdit(member: AdminMemberItem) {
+  memberModalMode.value = 'edit'
+  memberModalError.value = ''
+  memberLegacyLevelName.value = member.levelName ?? ''
+  Object.assign(memberForm, {
+    id: member.id,
+    name: member.name,
+    phone: member.phone,
+    memberNo: member.memberNo,
+    levelId: member.levelId ?? '',
+    storeId: member.storeId ?? '',
+  })
+  memberModalOpen.value = true
+  ensureStoreOptions()
+}
+
+async function submitMemberForm() {
+  if (modalSaving.value) return
+  const name = memberForm.name.trim()
+  const phone = memberForm.phone.trim()
+  if (!name) {
+    memberModalError.value = '请输入会员姓名'
+    return
+  }
+  if (!phone) {
+    memberModalError.value = '请输入手机号'
+    return
+  }
+  memberModalError.value = ''
+  modalSaving.value = true
+  try {
+    const payload: AdminMemberPayload = {
+      name,
+      phone,
+      memberNo: memberForm.memberNo.trim() || null,
+      levelId: memberForm.levelId || null,
+      storeId: memberForm.storeId || null,
+    }
+    if (memberModalMode.value === 'create') {
+      await createAdminMember(payload)
+      memberPage.value = 1
+    } else {
+      await updateAdminMember(memberForm.id, payload)
+    }
+    memberModalOpen.value = false
+    ElMessage.success(memberModalMode.value === 'create' ? '会员创建成功' : '会员信息已更新')
+    await loadMembers()
+    syncSelectedMember()
+  } catch (e) {
+    memberModalError.value = errorText(e, '保存失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+async function handleDeleteMember(member: AdminMemberItem) {
+  if (member.status === 0) {
+    ElMessage.warning('该会员已注销')
+    return
+  }
+  const ok = window.confirm(
+    `确认注销会员「${member.name}」（${member.memberNo}）？\n注销为软注销：仅当储值余额为 0 时允许，历史储值流水保留。`,
+  )
+  if (!ok) return
+  try {
+    await deleteAdminMember(member.id)
+    ElMessage.success('会员已注销')
+    if (selectedMember.value?.id === member.id) closeMemberDetail()
+    await loadMembers()
+    syncSelectedMember()
+  } catch (e) {
+    ElMessage.error(errorText(e, '注销失败'))
+  }
+}
+
+// ---------------- 储值充值 ----------------
+const rechargeModalOpen = ref(false)
+const rechargeTarget = ref<AdminMemberItem | null>(null)
+const rechargeYuan = ref('')
+const rechargeError = ref('')
+const rechargeKey = ref('')
+
+function openRecharge(member: AdminMemberItem) {
+  if (member.status === 0) {
+    ElMessage.warning('会员已注销，无法充值')
+    return
+  }
+  rechargeTarget.value = member
+  rechargeYuan.value = ''
+  rechargeError.value = ''
+  rechargeKey.value = newIdempotencyKey()
+  rechargeModalOpen.value = true
+}
+
+async function submitRecharge() {
+  if (modalSaving.value || !rechargeTarget.value) return
+  const yuan = Number(rechargeYuan.value)
+  if (!Number.isFinite(yuan) || yuan <= 0) {
+    rechargeError.value = '请输入大于 0 的充值金额'
+    return
+  }
+  const amount = Math.round(yuan * 100)
+  if (amount <= 0 || amount > 100000) {
+    rechargeError.value = '单笔充值金额必须大于 0 且不超过 1000 元'
+    return
+  }
+  rechargeError.value = ''
+  modalSaving.value = true
+  try {
+    const targetId = rechargeTarget.value.id
+    await rechargeAdminMember(targetId, { amount, idempotencyKey: rechargeKey.value })
+    rechargeModalOpen.value = false
+    ElMessage.success(`充值成功，本次充值 ${fenToYuan(amount)}`)
+    await loadMembers()
+    syncSelectedMember()
+    if (selectedMember.value?.id === targetId && walletLoaded.value) {
+      await loadWallet(targetId)
+    }
+  } catch (e) {
+    rechargeError.value = errorText(e, '充值失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+// ---------------- 会员等级调整 ----------------
+const levelAssignOpen = ref(false)
+const levelAssignTarget = ref<AdminMemberItem | null>(null)
+const levelAssignValue = ref('')
+const levelAssignError = ref('')
+
+function openLevelAssign(member: AdminMemberItem) {
+  levelAssignTarget.value = member
+  levelAssignValue.value = member.levelId ?? ''
+  levelAssignError.value = ''
+  levelAssignOpen.value = true
+  if (!levels.value.length) loadLevels()
+}
+
+async function submitLevelAssign() {
+  if (modalSaving.value || !levelAssignTarget.value) return
+  if (!levelAssignValue.value) {
+    levelAssignError.value = '请选择目标等级'
+    return
+  }
+  levelAssignError.value = ''
+  modalSaving.value = true
+  try {
+    await updateAdminMemberLevel(levelAssignTarget.value.id, levelAssignValue.value)
+    levelAssignOpen.value = false
+    ElMessage.success('会员等级已调整')
+    await loadMembers()
+    syncSelectedMember()
+  } catch (e) {
+    levelAssignError.value = errorText(e, '调整失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+// ---------------- 会员等级定义设置 ----------------
+const levelSettingsOpen = ref(false)
+const levelSettingsId = ref('')
+const levelSettingsError = ref('')
+const levelSettingsForm = reactive({
+  name: '',
+  discountRate: '95',
+  upgradeCondition: '',
+})
+
+function openLevelSettings() {
+  levelSettingsError.value = ''
+  levelSettingsId.value = ''
+  levelSettingsForm.name = ''
+  levelSettingsForm.discountRate = '95'
+  levelSettingsForm.upgradeCondition = ''
+  levelSettingsOpen.value = true
+  if (!levels.value.length) loadLevels()
+}
+
+function onLevelSettingsSelect() {
+  const lv = levels.value.find((item) => item.id === levelSettingsId.value)
+  if (!lv) {
+    levelSettingsForm.name = ''
+    levelSettingsForm.discountRate = '95'
+    levelSettingsForm.upgradeCondition = ''
+    return
+  }
+  levelSettingsForm.name = lv.name
+  levelSettingsForm.discountRate = lv.discountRate != null ? String(lv.discountRate) : ''
+  levelSettingsForm.upgradeCondition = lv.upgradeCondition ?? ''
+}
+
+async function submitLevelSettings() {
+  if (modalSaving.value) return
+  if (!levelSettingsId.value) {
+    levelSettingsError.value = '请选择要编辑的等级'
+    return
+  }
+  const name = levelSettingsForm.name.trim()
+  if (!name) {
+    levelSettingsError.value = '请输入等级名称'
+    return
+  }
+  const rate = Number(levelSettingsForm.discountRate)
+  if (!Number.isInteger(rate) || rate < 1 || rate > 100) {
+    levelSettingsError.value = '折扣率须为 1-100 的整数'
+    return
+  }
+  levelSettingsError.value = ''
+  modalSaving.value = true
+  try {
+    await updateAdminMemberLevelDef(levelSettingsId.value, {
+      name,
+      discountRate: rate,
+      upgradeCondition: levelSettingsForm.upgradeCondition.trim() || null,
+    })
+    levelSettingsOpen.value = false
+    ElMessage.success('会员等级设置已保存')
+    await loadLevels()
+    await loadMembers()
+    syncSelectedMember()
+  } catch (e) {
+    levelSettingsError.value = errorText(e, '保存失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+// ---------------- 商品新增 / 编辑 / 上下架 / 删除 ----------------
+const productModalOpen = ref(false)
+const productModalMode = ref<'create' | 'edit'>('create')
+const productModalError = ref('')
+const productForm = reactive({
+  id: '',
+  name: '',
+  category: '',
+  priceYuan: '',
+  sortNo: 0,
+  spec: '',
+  color: '',
+  imageUrl: '',
+  status: 'ON',
+})
+
+function openProductCreate() {
+  productModalMode.value = 'create'
+  productModalError.value = ''
+  Object.assign(productForm, {
+    id: '',
+    name: '',
+    category: '',
+    priceYuan: '',
+    sortNo: 0,
+    spec: '',
+    color: '',
+    imageUrl: '',
+    status: 'ON',
+  })
+  productModalOpen.value = true
+}
+
+function openProductEdit(product: AdminProductItem) {
+  productModalMode.value = 'edit'
+  productModalError.value = ''
+  Object.assign(productForm, {
+    id: product.id,
+    name: product.name,
+    category: product.category ?? '',
+    priceYuan: (product.price / 100).toFixed(2),
+    sortNo: product.sortNo,
+    spec: product.spec ?? '',
+    color: product.color ?? '',
+    imageUrl: product.imageUrl ?? '',
+    status: product.status === 'OFF' ? 'OFF' : 'ON',
+  })
+  productModalOpen.value = true
+}
+
+async function submitProductForm() {
+  if (modalSaving.value) return
+  const name = productForm.name.trim()
+  if (!name) {
+    productModalError.value = '请输入商品名称'
+    return
+  }
+  const yuan = Number(productForm.priceYuan)
+  if (!Number.isFinite(yuan) || yuan < 0) {
+    productModalError.value = '请输入不小于 0 的售价'
+    return
+  }
+  const price = Math.round(yuan * 100)
+  const sortNo = Number.isFinite(Number(productForm.sortNo)) ? Math.trunc(Number(productForm.sortNo)) : 0
+  productModalError.value = ''
+  modalSaving.value = true
+  try {
+    const payload: AdminProductPayload = {
+      name,
+      category: productForm.category.trim() || null,
+      price,
+      color: productForm.color.trim() || null,
+      sortNo,
+      spec: productForm.spec.trim() || null,
+      imageUrl: productForm.imageUrl.trim() || null,
+    }
+    if (productModalMode.value === 'create') {
+      await createAdminProduct({ ...payload, status: productForm.status })
+      productPage.value = 1
+    } else {
+      await updateAdminProduct(productForm.id, payload)
+    }
+    productModalOpen.value = false
+    ElMessage.success(productModalMode.value === 'create' ? '商品创建成功' : '商品信息已更新')
+    await loadProducts()
+    syncSelectedProduct()
+  } catch (e) {
+    productModalError.value = errorText(e, '保存失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
+  }
+}
+
+async function toggleProductStatus(product: AdminProductItem) {
+  const next = product.status === 'ON' ? 'OFF' : 'ON'
+  try {
+    await updateAdminProductStatus(product.id, next)
+    ElMessage.success(next === 'ON' ? '商品已上架' : '商品已下架')
+    await loadProducts()
+    syncSelectedProduct()
+  } catch (e) {
+    ElMessage.error(errorText(e, '操作失败'))
+  }
+}
+
+async function handleDeleteProduct(product: AdminProductItem) {
+  const ok = window.confirm(
+    `确认删除商品「${product.name}」？\n已被订单明细引用的商品禁止删除，只能下架。`,
+  )
+  if (!ok) return
+  try {
+    await deleteAdminProduct(product.id)
+    ElMessage.success('商品已删除')
+    if (selectedProduct.value?.id === product.id) {
+      selectedProduct.value = null
+      storesList.value = []
+      storesError.value = ''
+    }
+    await loadProducts()
+    syncSelectedProduct()
+  } catch (e) {
+    ElMessage.error(errorText(e, '删除失败'))
+  }
+}
+
+// ---------------- 商品适用门店调整 ----------------
+const productStoresModalOpen = ref(false)
+const productStoresTarget = ref<AdminProductItem | null>(null)
+const productStoresSelected = ref<string[]>([])
+const productStoresLoading = ref(false)
+const productStoresError = ref('')
+
+async function openProductStoresEdit(product: AdminProductItem) {
+  productStoresTarget.value = product
+  productStoresSelected.value = []
+  productStoresError.value = ''
+  productStoresModalOpen.value = true
+  productStoresLoading.value = true
+  try {
+    const [current] = await Promise.all([
+      fetchAdminProductStores(product.id),
+      ensureStoreOptions(),
+    ])
+    productStoresSelected.value = current.filter((s) => s.status === 1).map((s) => s.storeId)
+  } catch (e) {
+    productStoresError.value = errorText(e, '适用门店加载失败')
+  } finally {
+    productStoresLoading.value = false
+  }
+}
+
+async function submitProductStoresEdit() {
+  if (modalSaving.value || !productStoresTarget.value) return
+  productStoresError.value = ''
+  modalSaving.value = true
+  try {
+    const target = productStoresTarget.value
+    const result = await updateAdminProductStores(target.id, [...productStoresSelected.value])
+    productStoresModalOpen.value = false
+    ElMessage.success('适用门店已更新')
+    if (selectedProduct.value?.id === target.id) {
+      selectedProduct.value = target
+      storesList.value = result
+      storesError.value = ''
+    }
+  } catch (e) {
+    productStoresError.value = errorText(e, '保存失败，请稍后重试')
+  } finally {
+    modalSaving.value = false
   }
 }
 
@@ -944,7 +1757,125 @@ h2 {
 }
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.head-actions,
+.detail-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.btn.danger {
+  color: var(--danger);
+  border-color: rgba(178, 58, 46, 0.4);
+}
+.btn.danger:hover:not(:disabled) {
+  color: var(--paper-card);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 38, 32, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.modal {
+  width: min(560px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 18px 20px;
+  box-shadow: 0 8px 32px rgba(43, 38, 32, 0.18);
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-family: var(--font-serif);
+  font-size: 16px;
+}
+.modal-hint {
+  font-size: 11px;
+  color: var(--ink-faint);
+  line-height: 1.6;
+  margin: 0 0 12px;
+}
+.modal-error {
+  font-size: 12px;
+  color: var(--danger);
+  background: rgba(178, 58, 46, 0.08);
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin: 0 0 12px;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin: 12px 0 16px;
+}
+.form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.form-grid label.span-2 {
+  grid-column: 1 / -1;
+}
+.form-grid input,
+.form-grid select {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  height: 34px;
+}
+.form-grid input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.check-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin: 12px 0 16px;
+  max-height: 320px;
+  overflow: auto;
+}
+.check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+}
+.check-item input {
+  accent-color: var(--cinnabar);
+}
+.check-grid .inline-empty {
+  grid-column: 1 / -1;
+  justify-content: center;
 }
 .pager {
   display: flex;

@@ -6,14 +6,24 @@ import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.DeviceItemVo;
+import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.DeviceSaveReq;
+import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.DeviceStatusReq;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.PageVo;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreDetailVo;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreItemVo;
+import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreMemberCreateReq;
+import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreMemberUpdateReq;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreMemberVo;
+import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.StoreSaveReq;
 import com.qinghe.paycloud.dto.AdminStoreTerminalDtos.TerminalEventVo;
 import com.qinghe.paycloud.service.AdminStoreTerminalService;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -77,6 +87,88 @@ public class AdminStoreTerminalController {
     public Result<List<TerminalEventVo>> deviceEvents(@PathVariable String id) {
         requireAdminPortal();
         return Result.ok(adminStoreTerminalService.deviceEvents(id));
+    }
+
+    // ---------------- 门店写接口 ----------------
+
+    @PostMapping("/stores")
+    @RequirePermission("store:info:edit")
+    public Result<StoreDetailVo> createStore(@RequestBody StoreSaveReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.createStore(req));
+    }
+
+    @PutMapping("/stores/{id}")
+    @RequirePermission("store:info:edit")
+    public Result<StoreDetailVo> updateStore(@PathVariable String id, @RequestBody StoreSaveReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.updateStore(id, req));
+    }
+
+    @DeleteMapping("/stores/{id}")
+    @RequirePermission("store:info:edit")
+    public Result<Void> deleteStore(@PathVariable String id) {
+        requireAdminPortal();
+        adminStoreTerminalService.deleteStore(id);
+        return Result.ok();
+    }
+
+    // ---------------- 门店成员写接口 ----------------
+
+    @PostMapping("/stores/{id}/members")
+    @RequirePermission("org:store:member:edit")
+    public Result<StoreMemberVo> createStoreMember(@PathVariable String id,
+                                                   @RequestBody StoreMemberCreateReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.createStoreMember(id, req));
+    }
+
+    @PatchMapping("/stores/{storeId}/members/{userId}")
+    @RequirePermission("org:store:member:edit")
+    public Result<StoreMemberVo> updateStoreMember(@PathVariable String storeId,
+                                                   @PathVariable String userId,
+                                                   @RequestBody StoreMemberUpdateReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.updateStoreMember(storeId, userId, req));
+    }
+
+    @DeleteMapping("/stores/{storeId}/members/{userId}")
+    @RequirePermission("org:store:member:edit")
+    public Result<Void> deleteStoreMember(@PathVariable String storeId, @PathVariable String userId) {
+        requireAdminPortal();
+        adminStoreTerminalService.deleteStoreMember(storeId, userId);
+        return Result.ok();
+    }
+
+    // ---------------- 终端设备写接口 ----------------
+
+    @PostMapping("/devices")
+    @RequirePermission("device:info:update")
+    public Result<DeviceItemVo> createDevice(@RequestBody DeviceSaveReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.createDevice(req));
+    }
+
+    @PutMapping("/devices/{id}")
+    @RequirePermission("device:info:update")
+    public Result<DeviceItemVo> updateDevice(@PathVariable String id, @RequestBody DeviceSaveReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.updateDevice(id, req));
+    }
+
+    @DeleteMapping("/devices/{id}")
+    @RequirePermission("device:info:update")
+    public Result<Void> deleteDevice(@PathVariable String id) {
+        requireAdminPortal();
+        adminStoreTerminalService.deleteDevice(id);
+        return Result.ok();
+    }
+
+    @PatchMapping("/devices/{id}/status")
+    @RequirePermission("device:info:update")
+    public Result<DeviceItemVo> updateDeviceStatus(@PathVariable String id, @RequestBody DeviceStatusReq req) {
+        requireAdminPortal();
+        return Result.ok(adminStoreTerminalService.updateDeviceStatus(id, req));
     }
 
     /** 门店端角色同样持有 device:view，管理后台只读接口仅允许 ADMIN 端访问 */

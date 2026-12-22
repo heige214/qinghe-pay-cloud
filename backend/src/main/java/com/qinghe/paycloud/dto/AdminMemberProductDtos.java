@@ -79,4 +79,60 @@ public final class AdminMemberProductDtos {
             int status
     ) {
     }
+
+    /** 会员新增/编辑请求（memberNo 为空时新增自动生成） */
+    public record MemberSaveReq(
+            String name,
+            String phone,
+            String memberNo,
+            String levelId,
+            String storeId
+    ) {
+    }
+
+    /** 会员储值充值请求（amount 单位分，单笔 >0 且 <=100000） */
+    public record MemberRechargeReq(
+            Long amount,
+            String idempotencyKey
+    ) {
+    }
+
+    /** 会员等级变更请求 */
+    public record MemberLevelAssignReq(
+            String levelId
+    ) {
+    }
+
+    /** 会员等级定义编辑请求（discountRate 百分比整数，1-100） */
+    public record MemberLevelUpdateReq(
+            String name,
+            Integer discountRate,
+            String upgradeCondition
+    ) {
+    }
+
+    /** 商品新增/编辑请求（price 单位分；status 仅新增时生效） */
+    public record ProductSaveReq(
+            String name,
+            String category,
+            Long price,
+            String color,
+            Integer sortNo,
+            String spec,
+            String imageUrl,
+            String status
+    ) {
+    }
+
+    /** 商品上下架请求（ON / OFF） */
+    public record ProductStatusReq(
+            String status
+    ) {
+    }
+
+    /** 商品适用门店调整请求（全量替换） */
+    public record ProductStoresUpdateReq(
+            List<String> storeIds
+    ) {
+    }
 }

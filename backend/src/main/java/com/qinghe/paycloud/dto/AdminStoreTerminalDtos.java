@@ -83,4 +83,46 @@ public final class AdminStoreTerminalDtos {
             String createdAt
     ) {
     }
+
+    /** 门店新增/编辑请求（status 创建缺省 OPEN，编辑为空则不变） */
+    public record StoreSaveReq(
+            String code,
+            String name,
+            String type,
+            String address,
+            String regionId,
+            String status
+    ) {
+    }
+
+    /** 新增门店成员请求（登录账号=手机号，初始密码 123456） */
+    public record StoreMemberCreateReq(
+            String realName,
+            String phone,
+            String inStoreRole
+    ) {
+    }
+
+    /** 编辑门店成员请求（角色 / 启用状态，均选填） */
+    public record StoreMemberUpdateReq(
+            String inStoreRole,
+            Integer status
+    ) {
+    }
+
+    /** 终端设备新增/编辑请求 */
+    public record DeviceSaveReq(
+            String storeId,
+            String name,
+            String type,
+            String code,
+            String status
+    ) {
+    }
+
+    /** 终端设备状态变更请求（ONLINE / OFFLINE / DISABLED） */
+    public record DeviceStatusReq(
+            String status
+    ) {
+    }
 }
