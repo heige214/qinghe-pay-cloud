@@ -21,6 +21,8 @@ interface HttpOptions {
   token?: string
   /** 显式指定端标识（登录时 session 尚未落盘） */
   portal?: 'ADMIN' | 'STORE'
+  /** 自定义请求头（如写操作的 Idempotency-Key） */
+  headers?: Record<string, string>
 }
 
 /**
@@ -34,6 +36,7 @@ export async function http<T>(path: string, options: HttpOptions = {}): Promise<
   if (token) headers.Authorization = `Bearer ${token}`
   const portal = options.portal ?? getSession()?.portal
   if (portal) headers['X-Portal'] = portal
+  if (options.headers) Object.assign(headers, options.headers)
 
   let res: Response
   try {

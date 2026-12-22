@@ -1,12 +1,38 @@
 openapi: 3.0.3
 info:
   title: 青禾支付云 API
-  version: 1.2.0
+  version: 1.3.6
   description: |
-    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）**。
+    青禾支付云前端与后端共用接口契约。**CP0 冻结版 v1.1.0 → 业务表设计核对报告 K1/K2 落地版 v1.2.0（2026-12-16）→ 04 账户与分账版 v1.3.1 → 05 清结算版 v1.3.2（2026-12-21）→ 规则可配置化版 v1.3.3（2026-12-22）→ 06 转账付款版 v1.3.4 → 06 审查 P1 修复版 v1.3.5 → 06 复验闭环版 v1.3.6（2026-12-22）**。
     Mock 层与 Java 后端实现须与此文件保持一致；冻结后只允许追加，不允许改已冻结字段，变更走契约版本。
     v1.2.0：按 docs/业务表设计核对报告.md 追加 30 个业务端点、抽 PageParam/PageSizeParam 统一分页组件、
     新增 10 个实体模型并扩展权限点；对应 docs/权限表结构.sql v1.2（61 张表 / 100 权限点）。
+    v1.3.1：04 账户与分账模块——追加规则详情/启停/账户树/流水/重试/补偿/执行/总览端点与 3 个 schema；
+    修正 SplitReceiver.ratio 口径为万分比（与 DDL split_rule_items.ratio 一致，原冻结描述"百分整数"作废）；
+    新增权限点 split:compensation:operate，权限点总数 100 → 101（授权 seed 同步 +2）。
+    v1.3.2：05 清结算——契约择一（第二套 /settlement-*|/reconciliation-* 为准，第一套 /settlements* 标"早期Mock不实现"）；
+    追加批次到账/手动触发/导出任务/总览 4 端点与 2 schema；状态映射：库值 PENDING/CONFIRMED/PAID 内部流转，
+    DTO 增 statusLabel 展示（在途结算 / 已到账），冻结 schema Settlement.status（PENDING/SETTLED/FAILED）不改；
+    到账时间由 audit_log 的 SETTLEMENT_CONFIRM 成功事件派生，不落库。
+    v1.3.3：结算规则可配置化——追加 POST /settlement-rules、PATCH /settlement-rules/{id}/status、
+    DELETE /settlement-rules/{id} 与导出下载端点，RuleItemVo/RuleSaveReq schema；规则存服务端并快照进批次；
+    修正 F9 发起对账——按 stat_date + channel_id 逐笔比对，生成 LONG/SHORT/FEE 三类差异写入 reconciliation_diffs，
+    汇总 diff_count/platform_amount/channel_amount（模拟渠道账按序生成三类偏差）。
+    v1.3.4：06 转账付款——追加批量代发/待审批卡片/字典/执行出账/回执/重试/指标/导出端点与 TransferDetail/TransferOverview 等 schema；
+    POST /transfers 扩展 payeeName/payeeAccount/bizType/fromAccountId/purpose（旧字段 payee/reason 保留兼容）；
+    状态以 DDL 为准（PENDING/APPROVED/REJECTED/PAID）+ 六态由 status/审批/审计派生（不改库）；
+    D-1 补授权 DEPT_SUPERVISOR→transfer:approve，运行库授权 255→256。
+    v1.3.5：06 审查 8 项 P1 修复——① 写操作（create/batch/approve/reject/pay/retry）接收 Idempotency-Key 并实现幂等（单号由键派生 + uk_transfer_requests 唯一键兜底）；
+    ② GET /transfers 实现返回 PageVo(list,total)（早期冻结段标注的纯数组以本版为准），六态筛选按 status/审批/审计派生、中文标签匹配；
+    ③ 付款失败审计用独立事务提交（不再随出账事务回滚），失败态/重试入口/成功率统计恢复；
+    ④ approve/pay/reject/retry 用 SELECT … FOR UPDATE 行锁杜绝并发重复扣款；
+    ⑤ POST /transfers/export 落 export_tasks 表（biz_type=TRANSFER），轮询 GET /export-tasks/{taskId}、下载 GET /export-tasks/{taskId}/download（UTF-8 BOM CSV）；
+    ⑥ 前端补批量代发弹窗、驳回必选原因+说明弹窗、审批通过朱砂印章、步骤条时间/意见、导出轮询下载；
+    ⑦ 回执 operatorName 由审计快照 operatorName 派生（不再恒空）。
+    v1.3.6：06 复验闭环——① D-1 补 `DEPT_SUPERVISOR` 的 `transfer:view`（授权 256→257），主管菜单可见且页面可加载完成审批闭环；
+    ② `export-tasks` 及其子路径纳入 ADMIN 强制白名单（STORE 调返 20003）；③ `IdempotencyKey` 组件 required 改 false（与实现兼容旧调用一致）；
+    ④ 导出 CSV 正文缓存缺失时按 file_url 中的 status 筛选条件重建（重启后不空表头）；
+    ⑤ 幂等缓存命中校验单据仍存在，DB 重置后不回放陈旧快照；⑥ `approval_flow_steps` 的 PUBLISHED 配置覆盖定级角色（无配置回退默认字典）。
 
     **通用约定**
     - RESTful 风格，路径前缀 /api/v1。
@@ -312,6 +338,11 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/SplitPreview" }
 
+  # ── 05 清结算契约择一说明（v1.3.2）───────────────────────────────
+  # 下方 /settlements 与 /settlements/{id}/confirm 为早期 Mock 契约（纯数组/Settlement schema），
+  # 与 v1.3 定稿库字段不符，本模块【不实现】；保留原段落仅作历史。
+  # 05 实现以第二套 /settlement-rules|batches|items + /reconciliation-batches|diffs 为准（见 §十契约择一）。
+  # ───────────────────────────────────────────────────────────────
   /settlements:
     get:
       tags: [清结算]
@@ -746,21 +777,27 @@ paths:
   # CP0 冻结版新增：后台 13 模块端点（与 sys_permission seed 一一对应）
   # ============================================================
 
-  /channels:
+  /admin/channels:
     get:
       tags: [渠道]
-      summary: 渠道列表（费率与状态）
+      summary: 渠道列表（费率与状态，只读）
       x-required-permission: channel:view
       parameters:
         - name: page
           in: query
           schema: { type: integer, default: 1 }
-        - name: size
+        - name: pageSize
           in: query
           schema: { type: integer, default: 20 }
+        - name: keyword
+          in: query
+          schema: { type: string, description: 按编码或名称模糊筛选 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [ENABLED, DISABLED] }
       responses:
         "200":
-          description: 成功，data 为 PageResult（records 为渠道对象）
+          description: 成功，data 为 PageVo { list, total }
           content:
             application/json:
               schema:
@@ -770,28 +807,35 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/PageResult" }
 
-  /channels/{id}:
-    put:
+  /admin/channels/{id}:
+    get:
       tags: [渠道]
-      summary: 修改渠道费率与通道参数（资金参数，独立授权并强制审计）
-      x-required-permission: channel:fee:edit
+      summary: 渠道详情（基本信息 + 关联路由概要，只读）
+      x-required-permission: channel:view
       parameters:
         - $ref: "#/components/parameters/IdParam"
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [feeRate]
-              properties:
-                feeRate: { type: integer, description: 费率，万分比整数, example: 60 }
-                status: { type: string, enum: [ENABLED, DISABLED] }
-                config: { type: object, additionalProperties: true }
       responses:
         "200":
-          description: 成功
+          description: 成功，data 为 ChannelDetailVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+    # 规划中（尚未实现）：渠道中心当前为只读模块，写接口待后续版本开放。
+    # 权限点 channel:fee:edit 已在 seed 中预留并授权 SUPER_ADMIN。
+    # put:
+    #   x-required-permission: channel:fee:edit
+    #   x-status: planned
+
+  /admin/channels/{id}/routes:
+    get:
+      tags: [渠道]
+      summary: 某渠道的路由规则列表（只读）
+      x-required-permission: channel:route:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 RouteRuleVo 数组
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
@@ -1944,54 +1988,36 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
-  /channel-route-rules:
+  /admin/route-rules:
     get:
       tags: [渠道]
-      summary: 渠道路由策略分页查询（按 tenant_id 隔离，列表分页返回）
+      summary: 全部渠道路由规则（含渠道名称，只读，返回数组）
       x-required-permission: channel:route:view
-      parameters:
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/PageSizeParam"
-        - name: channel_id
-          in: query
-          schema: { type: string }
       responses:
         "200":
-          description: 成功，data 为 PageResult
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/Result"
-                  - type: object
-                    properties:
-                      data: { $ref: "#/components/schemas/PageResult" }
-    post:
-      tags: [渠道]
-      summary: 新建/修改渠道路由策略
-      x-required-permission: channel:route:edit
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object }
-      responses:
-        "200":
-          description: 成功
+          description: 成功，data 为 RouteRuleVo 数组
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
-  /channel-logs:
+    # 规划中（尚未实现）：渠道中心当前为只读模块。
+    # 权限点 channel:route:edit 已在 seed 中预留并授权 SUPER_ADMIN。
+    # post:
+    #   x-required-permission: channel:route:edit
+    #   x-status: planned
+
+  /admin/channel-logs:
     get:
       tags: [渠道]
-      summary: 渠道日志分页查询（按 tenant_id 隔离，列表分页返回）
+      summary: 渠道日志分页查询（按 tenant_id 隔离，只读）
       x-required-permission: channel:log:view
       parameters:
-        - $ref: "#/components/parameters/PageParam"
-        - $ref: "#/components/parameters/PageSizeParam"
-        - name: channel_id
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: channelId
           in: query
           schema: { type: string }
         - name: level
@@ -1999,7 +2025,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: 成功，data 为 PageResult
+          description: 成功，data 为 PageVo { list, total }
           content:
             application/json:
               schema:
@@ -2259,7 +2285,7 @@ paths:
                 { $ref: "#/components/schemas/Result" }
     put:
       tags: [清结算]
-      summary: 新建/修改结算规则
+      summary: 新建/修改结算规则（兼容旧：默认连锁门店四字段）
       x-required-permission: settle:rule:edit
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -2274,6 +2300,72 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
+    post:
+      tags: [清结算]
+      summary: 新建/编辑规则（全字段，任务卡§14；可配置化规则持久化）
+      x-required-permission: settle:rule:edit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, subjectType, cycle]
+              properties:
+                id: { type: string, description: 有值=编辑，空=新建 }
+                name: { type: string, description: 规则名称 }
+                subjectType: { type: string, enum: [CHAIN_STORE, SUB_MERCHANT, HQ, CORPORATE] }
+                scopeType: { type: string, enum: [ALL, STORE, SUB_MERCHANT], default: ALL }
+                scopeId: { type: string, nullable: true, description: 指定门店/子商户ID }
+                cycle: { type: string, enum: [T0, T1, WEEKLY, MONTHLY] }
+                cutoffTime: { type: string, description: 截止时间 HH:mm(:ss) }
+                triggerMode: { type: string, enum: [AUTO, MANUAL], default: AUTO }
+                triggerExpr: { type: string, description: 执行时间描述如 09:00 / 周一 10:00 }
+                minAmount: { type: integer, format: int64, description: 最低结算额（分），未达顺延 }
+                status: { type: integer, description: 1启用 0停用 }
+      responses:
+        "200":
+          description: 成功，data 为 RuleItemVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}/status:
+    patch:
+      tags: [清结算]
+      summary: 启用/停用规则
+      x-required-permission: settle:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: integer, description: 1启用 0停用 }
+      responses:
+        "200":
+          description: 成功，data 为 RuleItemVo
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}:
+    delete:
+      tags: [清结算]
+      summary: 删除规则
+      x-required-permission: settle:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
   /settlement-batches:
     get:
       tags: [清结算]
@@ -3023,6 +3115,518 @@ paths:
                         type: array
                         items: { $ref: "#/components/schemas/AdminTerminalEvent" }
 
+  # ============================================================
+  # 04 账户与分账模块追加（2026-12-21）：契约先行，路径沿用无 admin 前缀（P1-1）。
+  # 冻结段落未改写；ratio 口径修正见 SplitReceiver schema（万分比）。
+  # ============================================================
+
+  /split-rules/{id}:
+    get:
+      tags: [分账]
+      summary: 分账规则详情（含 items，ratio 万分比 + 账户）
+      x-required-permission: split:rule:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 SplitRuleDetail；不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/SplitRuleDetail" }
+
+  /split-rules/{id}/status:
+    post:
+      tags: [分账]
+      summary: 规则启停（DRAFT → ACTIVE/INACTIVE，effective_at 起生效）
+      x-required-permission: split:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACTIVE, INACTIVE, DRAFT] }
+                effectiveAt: { type: string, format: date-time, description: 生效时间（可选） }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /accounts/tree:
+    get:
+      tags: [分账]
+      summary: 账户层级树（含每节点余额，单位分；按 parent_id 组装）
+      x-required-permission: account:view
+      responses:
+        "200":
+          description: 成功，data 为 AccountNode 数组（树根）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AccountNode" }
+
+  /accounts/{id}/ledger:
+    get:
+      tags: [分账]
+      summary: 账户流水分页（direction/amount/balance_after/biz_type/biz_no）
+      x-required-permission: account:ledger:view
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: bizType
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 PageVo { list, total }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/PageResult" }
+
+  /split-records/{id}/retry:
+    post:
+      tags: [分账]
+      summary: 手动重试失败分账记录（资金动作，审计留痕）
+      x-required-permission: split:compensation:operate
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /split-records/{id}/compensate:
+    post:
+      tags: [分账]
+      summary: 人工补偿失败记录（重建流水与余额，审计留痕）
+      x-required-permission: split:compensation:operate
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /split-records/execute:
+    post:
+      tags: [分账]
+      summary: Manual trigger：按订单执行分账（内部服务方法的手动入口，自动挂接待联调）
+      x-required-permission: split:rule:edit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, amount]
+              properties:
+                orderId: { type: string, description: 订单 UUID（orders.id，非 order_no） }
+                amount: { type: integer, format: int64, description: 订单实收，单位分 }
+      responses:
+        "200":
+          description: 成功，data 为本次生成的分账记录数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/SplitRecord" }
+
+  /account/overview:
+    get:
+      tags: [分账]
+      summary: 顶部指标汇总（主账户余额/子账户数/今日已分账/待补偿）
+      x-required-permission: account:view
+      responses:
+        "200":
+          description: 成功，data 为 AccountOverview
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AccountOverview" }
+
+  # ============================================================
+  # 05 清结算模块追加（2026-12-21）：契约择一走第二套（无 admin 前缀），
+  # 第一套 /settlements* 标"早期 Mock 不实现"；状态映射见版本说明。
+  # ============================================================
+
+  /settlement-batches/{id}/arrive:
+    post:
+      tags: [清结算]
+      summary: 批次到账（PENDING/CONFIRMED -> PAID，到账时间从审计派生，不落库）
+      x-required-permission: settle:run
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为批次对象（含 statusLabel/arrivedAt）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement-rules/{id}/trigger:
+    post:
+      tags: [清结算]
+      summary: 手动触发结算（对公月结场景，复用批次生成逻辑，幂等）
+      x-required-permission: settle:batch:run
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为批次对象
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/exports:
+    post:
+      tags: [清结算]
+      summary: 创建导出任务（RECONCILIATION/SETTLEMENT_ITEMS，筛选条件原样透传）
+      x-required-permission: report:export
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+                batchId: { type: string }
+                diffType: { type: string }
+                status: { type: string }
+                period: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 ExportTaskVo { taskId, status }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/exports/{taskId}:
+    get:
+      tags: [清结算]
+      summary: 轮询导出任务状态（内存任务，重启失效）
+      x-required-permission: report:export
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为 ExportTaskVo（status=SUCCESS 时含 downloadUrl）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /settlement/exports/{taskId}/download:
+    get:
+      tags: [清结算]
+      summary: 下载导出 CSV（UTF-8 BOM，Excel 中文不乱码；前端 Blob 下载）
+      x-required-permission: report:export
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: type
+          in: query
+          required: false
+          schema: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS] }
+      responses:
+        "200":
+          description: 成功，text/csv 文本（首行为表头）
+          content:
+            text/csv:
+              schema: { type: string }
+
+  /settlement/overview:
+    get:
+      tags: [清结算]
+      summary: 顶部指标（今日已结算/在途结算/对账完成率/对账差异数，金额分）
+      x-required-permission: settle:report
+      responses:
+        "200":
+          description: 成功，data 为 SettlementOverview
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/SettlementOverview" }
+
+
+  # ---- 06 转账付款追加（2026-12-22，v1.3.4；不删改已冻结段落）----
+  /transfers/batch:
+    post:
+      tags: [转账审批]
+      summary: 批量付款/场景代发（事务内逐条生成单据与审批，共享批次前缀）
+      x-required-permission: transfer:initiate
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, fromAccountId]
+              properties:
+                fromAccountId: { type: string, description: 付款账户ID }
+                scene: { type: string, description: 场景标识，如 payroll/rent }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [payeeName, payeeAccount, amount, bizType]
+                    properties:
+                      payeeName: { type: string }
+                      payeeAccount: { type: string }
+                      amount: { type: integer, format: int64, description: 单位分 }
+                      bizType: { type: string, description: 业务类型字典码 }
+                      purpose: { type: string }
+      responses:
+        "200":
+          description: 成功，data 为批次结果（批次号+单据列表+失败明细）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferBatchResult" }
+
+  /transfers/pending:
+    get:
+      tags: [转账审批]
+      summary: 当前用户可审的待审批单据（含审批流转节点）
+      x-required-permission: transfer:approve
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfer/dicts:
+    get:
+      tags: [转账审批]
+      summary: 业务类型与可用付款账户字典
+      x-required-permission: transfer:initiate
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDicts" }
+
+  /transfer/overview:
+    get:
+      tags: [转账审批]
+      summary: 四格指标（今日转账金额/待我审批/在途付款/本月成功率）
+      x-required-permission: transfer:view
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferOverview" }
+
+  /transfers/export:
+    post:
+      tags: [转账审批]
+      summary: 导出转账单（跟随当前筛选，落 export_tasks 异步生成）
+      x-required-permission: transfer:view
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, description: 六态筛选值 }
+      responses:
+        "200":
+          description: 成功，data 为导出任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/ExportTaskVo" }
+
+  /transfers/{id}/pay:
+    post:
+      tags: [转账审批]
+      summary: 执行出账记账（行锁+余额校验+写 account_ledger+置 PAID+回执号）
+      x-required-permission: transfer:approve
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功，data 为转账单
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfers/{id}/retry:
+    post:
+      tags: [转账审批]
+      summary: 出账失败重试（幂等+次数上限）
+      x-required-permission: transfer:approve
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferDetail" }
+
+  /transfers/{id}/receipt:
+    get:
+      tags: [转账审批]
+      summary: 查看回执（单据字段 + audit_log.after_value 快照拼装）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/TransferReceipt" }
+
+  /export-tasks/{taskId}:
+    get:
+      tags: [转账审批]
+      summary: 轮询导出任务状态（按任务 id，租户隔离）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: 成功，data 为导出任务
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/ExportTaskVo" }
+
+  /export-tasks/{taskId}/download:
+    get:
+      tags: [转账审批]
+      summary: 下载导出 CSV（UTF-8 BOM，前端 Blob 下载）
+      x-required-permission: transfer:view
+      parameters:
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: CSV 文本
+          content:
+            text/csv:
+              schema: { type: string }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3057,8 +3661,8 @@ components:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
-      required: true
-      description: 幂等号，写操作必传
+      required: false
+      description: 幂等号，写操作强烈建议携带（前端自动生成的 UUID）；不携带时退化为单据状态机幂等，实现按 required=false 兼容旧调用
       schema: { type: string }
     PortalHeader:
       name: X-Portal
@@ -3282,8 +3886,10 @@ components:
       type: object
       properties:
         name: { type: string, description: 分账方名称 }
-        ratio: { type: integer, description: 分账比例，百分整数（如 70 表示 70%） }
-        receiverId: { type: string }
+        receiverType: { type: string, enum: [PLATFORM, HQ, STORE], description: 收益方类型 }
+        accountId: { type: string, description: 关联收益账户 ID }
+        ratio: { type: integer, description: '分账比例，万分比整数（10000=100%，如 7000 表示 70%）；与 DDL split_rule_items.ratio 口径一致' }
+        receiverId: { type: string, description: 兼容旧字段，等同 accountId }
 
     SplitRuleCreate:
       type: object
@@ -3676,3 +4282,177 @@ components:
         level: { type: string, description: INFO / WARN / ERROR }
         detail: { type: string }
         createdAt: { type: string }
+
+    # ---- 04 账户与分账模块追加（2026-12-21）----
+    SplitRuleDetail:
+      type: object
+      description: 规则详情（含明细，ratio 万分比）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE, INACTIVE] }
+        effectiveAt: { type: string, format: date-time, nullable: true }
+        createdBy: { type: string }
+        createdAt: { type: string }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              receiverType: { type: string, enum: [PLATFORM, HQ, STORE] }
+              ratio: { type: integer, description: 万分比整数，10000=100% }
+              accountId: { type: string, nullable: true }
+              priority: { type: integer }
+
+    AccountNode:
+      type: object
+      description: 账户树节点（balance 单位分）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [MAIN, PROFIT, PLATFORM_FEE, STORE_SUB, SUB_MERCHANT] }
+        ownerId: { type: string, nullable: true }
+        parentId: { type: string, nullable: true }
+        balance: { type: integer, format: int64, description: 单位分 }
+        status: { type: string }
+        children:
+          type: array
+          items: { $ref: "#/components/schemas/AccountNode" }
+
+    AccountOverview:
+      type: object
+      description: 顶部指标汇总（金额单位分）
+      properties:
+        mainBalance: { type: integer, format: int64, description: 主账户余额合计（分） }
+        subAccountCount: { type: integer, description: 子账户数量（非 MAIN） }
+        todaySplitAmount: { type: integer, format: int64, description: 今日已分账金额（SUCCESS，分） }
+        pendingCount: { type: integer, description: 待补偿笔数（FAILED） }
+
+    # ---- 05 清结算模块追加（2026-12-21）----
+    ExportTaskVo:
+      type: object
+      description: 导出任务（05 清结算为内存态重启失效；06 转账落 export_tasks 表持久）
+      properties:
+        taskId: { type: string }
+        type: { type: string, enum: [RECONCILIATION, SETTLEMENT_ITEMS, TRANSFER], description: 06 转账导出为 TRANSFER }
+        fileName: { type: string, nullable: true, description: 06 转账导出文件名 }
+        bizType: { type: string, nullable: true }
+        rowCount: { type: integer, nullable: true, description: 06 转账导出行数 }
+        status: { type: string, enum: [PENDING, SUCCESS, FAILED] }
+        downloadUrl: { type: string, nullable: true }
+        createdAt: { type: string }
+
+    SettlementOverview:
+      type: object
+      description: 清结算顶部指标（金额单位分）
+      properties:
+        todaySettledAmount: { type: integer, format: int64, description: 今日已结算（PAID 且今日确认） }
+        inTransitAmount: { type: integer, format: int64, description: 在途结算（PENDING/CONFIRMED） }
+        reconcileCompletionRate: { type: number, format: double, description: 对账完成率 = HANDLED/全部差异 }
+        diffCount: { type: integer, description: 待处理差异数（PENDING） }
+
+    # ---- 06 转账付款追加 schema（v1.3.4）----
+    TransferApprovalVo:
+      type: object
+      description: 单级审批记录（F7 留痕）
+      properties:
+        id: { type: string }
+        level: { type: integer }
+        approveRole: { type: string, description: 该级审批角色 }
+        approverId: { type: string, nullable: true }
+        approverName: { type: string, nullable: true }
+        result: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        opinion: { type: string, nullable: true, description: 驳回为 原因码|补充说明 }
+        createdAt: { type: string }
+
+    TransferDetail:
+      type: object
+      description: 转账单详情（含审批节点与六态派生）
+      properties:
+        id: { type: string }
+        requestNo: { type: string }
+        payeeName: { type: string }
+        payeeAccount: { type: string }
+        bizType: { type: string }
+        amount: { type: integer, format: int64, description: 单位分 }
+        purpose: { type: string, nullable: true }
+        fromAccountId: { type: string }
+        fromAccountName: { type: string, nullable: true }
+        creatorId: { type: string }
+        creatorName: { type: string, nullable: true }
+        currentLevel: { type: integer }
+        maxLevel: { type: integer }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, PAID] }
+        statusLabel: { type: string, description: 审批状态展示（待审批/审批中/审批通过/已驳回） }
+        execStatus: { type: string, enum: [NONE, EXECUTING, PAID, FAILED], description: 执行状态派生 }
+        execStatusLabel: { type: string }
+        receiptNo: { type: string, nullable: true }
+        createdAt: { type: string }
+        paidAt: { type: string, nullable: true }
+        approvals:
+          type: array
+          items: { $ref: "#/components/schemas/TransferApprovalVo" }
+
+    TransferBatchResult:
+      type: object
+      description: 批量代发结果
+      properties:
+        batchNo: { type: string, description: 共享 request_no 批次前缀 }
+        total: { type: integer }
+        successCount: { type: integer }
+        failedCount: { type: integer }
+        requests:
+          type: array
+          items: { $ref: "#/components/schemas/TransferDetail" }
+        failures:
+          type: array
+          items:
+            type: object
+            properties:
+              payeeName: { type: string }
+              reason: { type: string }
+
+    TransferDicts:
+      type: object
+      description: 发起转账下拉字典
+      properties:
+        bizTypes:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+        accounts:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              name: { type: string }
+              balance: { type: integer, format: int64, description: 可用余额（分） }
+
+    TransferOverview:
+      type: object
+      description: 转账四格指标
+      properties:
+        todayTransferAmount: { type: integer, format: int64, description: 今日转账金额（分） }
+        pendingMyApproval: { type: integer, description: 待我审批笔数 }
+        inTransitAmount: { type: integer, format: int64, description: 在途付款（分） }
+        monthSuccessRate: { type: number, format: double, description: 本月成功率 = 本月PAID / (PAID+失败) }
+
+    TransferReceipt:
+      type: object
+      description: 出账回执（单据字段 + audit_log.after_value 快照拼装）
+      properties:
+        receiptNo: { type: string }
+        requestNo: { type: string }
+        payeeName: { type: string }
+        payeeAccount: { type: string }
+        bizType: { type: string }
+        amount: { type: integer, format: int64 }
+        fromAccountName: { type: string, nullable: true }
+        paidAt: { type: string }
+        operatorName: { type: string, nullable: true }
+        batchNo: { type: string, nullable: true }

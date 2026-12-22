@@ -28,6 +28,15 @@ app:
     secret: ${JWT_SECRET:qinghe-pay-cloud-store-terminal-jwt-secret-2026-change-me-in-prod}
     expire-hours: 168
 
+# 04 账户与分账：异常补偿自动重试（超阈值视为异常队列，转人工补偿）
+split:
+  retry-limit: ${SPLIT_RETRY_LIMIT:3}
+  retry-interval-ms: ${SPLIT_RETRY_INTERVAL_MS:60000}
+
+# 05 清结算：定时批次生成（T+1 每日 09:00 / T+0 每日 22:30，演示按间隔扫描，幂等）
+settlement:
+  batch-interval-ms: ${SETTLEMENT_BATCH_INTERVAL_MS:300000}
+
 logging:
   level:
     com.qinghe.paycloud: INFO

@@ -635,14 +635,23 @@ CREATE TABLE IF NOT EXISTS sub_merchants (
 CREATE TABLE IF NOT EXISTS settlement_rules (
   id            VARCHAR(32)  NOT NULL,
   tenant_id     VARCHAR(32)  NOT NULL,
-  cycle              VARCHAR(8)   NOT NULL DEFAULT 'T1' COMMENT 'T0 / T1',
+  name               VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '规则名称',
+  subject_type       VARCHAR(32)  NOT NULL DEFAULT 'CHAIN_STORE' COMMENT '主体类型 CHAIN_STORE/SUB_MERCHANT/HQ/CORPORATE',
+  scope_type         VARCHAR(16)  NOT NULL DEFAULT 'ALL' COMMENT '适用对象范围 ALL/STORE/SUB_MERCHANT',
+  scope_id           VARCHAR(32)  DEFAULT NULL COMMENT '指定门店/子商户ID（scope_type=ALL 时为NULL）',
+  cycle              VARCHAR(8)   NOT NULL DEFAULT 'T1' COMMENT '结算周期 T0/T1/WEEKLY/MONTHLY',
   cutoff_time        TIME         DEFAULT NULL COMMENT '截止时间',
-  min_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '最低结算金额，单位分',
-  status             TINYINT      NOT NULL DEFAULT 1,
+  trigger_mode       VARCHAR(16)  NOT NULL DEFAULT 'AUTO' COMMENT '触发方式 AUTO/MANUAL',
+  trigger_expr       VARCHAR(32)  DEFAULT NULL COMMENT '执行时间描述 如 09:00 / 周一 10:00 / 手动触发',
+  min_amount         BIGINT       NOT NULL DEFAULT 0 COMMENT '最低结算金额，单位分（未达门槛顺延下一期）',
+  status             TINYINT      NOT NULL DEFAULT 1 COMMENT '1启用 0停用',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at         DATETIME(3)  DEFAULT NULL COMMENT '最后修改时间',
+  updated_by         VARCHAR(32)  DEFAULT NULL COMMENT '最后修改人',
+  scope_key          VARCHAR(64)  GENERATED ALWAYS AS (CONCAT(scope_type, ':', COALESCE(scope_id, ''))) STORED,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_settlement_rules (tenant_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算规则';
+  UNIQUE KEY uk_rule_scope (tenant_id, subject_type, scope_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='结算规则（可配置化，任务卡§14）';
 
 CREATE TABLE IF NOT EXISTS settlement_batches (
   id            VARCHAR(32)  NOT NULL,

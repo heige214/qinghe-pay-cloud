@@ -14,12 +14,14 @@ import com.qinghe.paycloud.entity.Refund;
 import com.qinghe.paycloud.entity.Store;
 import com.qinghe.paycloud.entity.StoreOrder;
 import com.qinghe.paycloud.entity.StoreStaff;
+import com.qinghe.paycloud.entity.TransferRequest;
 import com.qinghe.paycloud.mapper.DeviceMapper;
 import com.qinghe.paycloud.mapper.MemberMapper;
 import com.qinghe.paycloud.mapper.ProductMapper;
 import com.qinghe.paycloud.mapper.RefundMapper;
 import com.qinghe.paycloud.mapper.StoreMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
+import com.qinghe.paycloud.mapper.TransferRequestMapper;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -39,16 +41,19 @@ public class AdminDashboardService {
     private final ProductMapper productMapper;
     private final MemberMapper memberMapper;
     private final DeviceMapper deviceMapper;
+    private final TransferRequestMapper transferRequestMapper;
 
     public AdminDashboardService(StoreOrderMapper orderMapper, RefundMapper refundMapper,
                                  StoreMapper storeMapper, ProductMapper productMapper,
-                                 MemberMapper memberMapper, DeviceMapper deviceMapper) {
+                                 MemberMapper memberMapper, DeviceMapper deviceMapper,
+                                 TransferRequestMapper transferRequestMapper) {
         this.orderMapper = orderMapper;
         this.refundMapper = refundMapper;
         this.storeMapper = storeMapper;
         this.productMapper = productMapper;
         this.memberMapper = memberMapper;
         this.deviceMapper = deviceMapper;
+        this.transferRequestMapper = transferRequestMapper;
     }
 
     public AdminDashboardVo overview() {
@@ -89,8 +94,10 @@ public class AdminDashboardService {
         KpiVo kpi = new KpiVo(todayOrderCount, todayPaidAmount, todayRefundCount, todayRefundAmount,
                 storeCount, productCount, memberCount, terminalCount);
 
-        // 待办占位：转账审批 / 退款复核 / 风险预警对应模块尚未接入，先返回 0
-        TodoVo todo = new TodoVo(0, 0, 0);
+        // 待办：转账审批接入 06 真实 PENDING 计数（租户由拦截器注入）；退款复核/风险预警仍占位
+        long pendingTransfer = count(transferRequestMapper.selectCount(new LambdaQueryWrapper<TransferRequest>()
+                .eq(TransferRequest::getStatus, "PENDING")));
+        TodoVo todo = new TodoVo(pendingTransfer, 0, 0);
 
         Store store = user.getStoreId() == null || user.getStoreId().isBlank()
                 ? null
