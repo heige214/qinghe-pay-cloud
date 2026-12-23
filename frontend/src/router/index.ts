@@ -18,6 +18,7 @@ import StoreMemberView from '@/views/store/StoreMemberView.vue'
 import StoreSettleView from '@/views/store/StoreSettleView.vue'
 import StoreStaffView from '@/views/store/StoreStaffView.vue'
 import StoreDeviceView from '@/views/store/StoreDeviceView.vue'
+import PaySuccessView from '@/views/store/PaySuccessView.vue'
 
 export interface AdminModule {
   key: string
@@ -94,6 +95,13 @@ const storeChildren: RouteRecordRaw[] = storePages.map((p, i) => ({
   component: p.component,
   meta: { title: p.label, tabKey: p.key },
 }))
+// 支付成功独立页面：不属于六大菜单，支付完成后由收银台跳转进入
+storeChildren.push({
+  path: 'pay-success',
+  name: 'store-pay-success',
+  component: PaySuccessView,
+  meta: { title: '支付成功' },
+})
 
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/site' },

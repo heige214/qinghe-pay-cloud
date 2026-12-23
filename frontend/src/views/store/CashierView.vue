@@ -128,31 +128,19 @@
       </section>
     </div>
 
-    <!-- 收款凭证 -->
-    <StoreModal v-model="receiptVisible" title="收款凭证">
-      <div v-if="lastOrder" class="receipt">
-        <span class="receipt-seal seal" :class="{ stamped }">收讫</span>
-        <p class="receipt-shop">青禾支付云 · {{ getSession()?.storeName || '门店' }}</p>
-        <p class="receipt-amount">¥{{ fen(lastOrder.amount) }}</p>
-        <div class="receipt-divider">· · · · · · · ·</div>
-        <div class="receipt-row"><span>订单号</span><span>{{ lastOrder.orderNo }}</span></div>
-        <div class="receipt-row"><span>支付方式</span><span>{{ payMethodNames[lastOrder.method] }}</span></div>
-        <div v-if="lastOrder.memberName" class="receipt-row"><span>会员</span><span>{{ lastOrder.memberName }}</span></div>
-        <div class="receipt-row"><span>收银员</span><span>{{ lastOrder.cashierName }}</span></div>
-        <div class="receipt-row"><span>时间</span><span>{{ lastOrder.createdAt }}</span></div>
-        <div class="receipt-divider">· · · · · · · ·</div>
-        <p v-for="line in lastOrder.items" :key="line.name" class="receipt-line">
-          <span>{{ line.name }} ×{{ line.qty }}</span>
-          <span>¥{{ fen(line.price * line.qty) }}</span>
-        </p>
-        <div v-if="lastOrder.discount > 0" class="receipt-line off">
-          <span>会员优惠</span><span>− ¥{{ fen(lastOrder.discount) }}</span>
-        </div>
-        <small>本凭证为收款凭证 · 已记入本店流水</small>
+    <!-- 支付宝当面付扫码弹窗 -->
+    <StoreModal v-model="qrVisible" title="支付宝扫码支付">
+      <div class="qr-box">
+        <img v-if="qrImage" :src="qrImage" class="qr-img" alt="支付宝收款二维码" />
+        <div class="qr-amount">¥{{ fen(qrOrder?.amount ?? 0) }}</div>
+        <div class="qr-line"><span>订单号</span><span>{{ qrOrder?.orderNo }}</span></div>
+        <div class="qr-tip">{{ qrStatusText }}</div>
       </div>
       <template #footer>
-        <button class="sv-btn" @click="receiptVisible = false">关闭</button>
-        <button class="sv-btn primary" @click="receiptVisible = false">完成</button>
+        <button class="sv-btn" @click="cancelQrPayment">取消支付</button>
+        <button class="sv-btn primary" :disabled="qrChecking" @click="checkQrPayment">
+          {{ qrChecking ? '查询中…' : '我已支付，刷新状态' }}
+        </button>
       </template>
     </StoreModal>
 
@@ -194,14 +182,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import QRCode from 'qrcode'
 import StoreModal from '@/components/store/StoreModal.vue'
 import { toast } from '@/composables/useToast'
-import { getSession } from '@/api/auth'
 import { useStoreTerminal } from '@/stores/storeTerminal'
-import { memberLevelConfig, payMethodNames, type PayMethod, type StoreMember, type StoreOrder, type StoreProduct } from '@/types/store'
+import { memberLevelConfig, type PayMethod, type StoreMember, type StoreOrder, type StoreProduct } from '@/types/store'
 
 const terminal = useStoreTerminal()
+const router = useRouter()
 
 const fen = (v: number) => (v / 100).toFixed(2)
 
@@ -211,9 +201,14 @@ const memberPhone = ref('')
 const memberHint = ref('')
 const member = ref<StoreMember | null>(null)
 const payMethod = ref<PayMethod>('scan')
-const receiptVisible = ref(false)
-const stamped = ref(false)
-const lastOrder = ref<StoreOrder | null>(null)
+const qrVisible = ref(false)
+const qrImage = ref('')
+const qrOrder = ref<StoreOrder | null>(null)
+const qrStatusText = ref('请用沙箱支付宝 App 扫一扫完成付款')
+const qrExpireAt = ref(0)
+const qrPollErrors = ref(0)
+const qrChecking = ref(false)
+let qrTimer: number | null = null
 
 // 添加商品（店长）
 const presetColors = ['#cfe0c3', '#e2cfb8', '#f2d9a8', '#e8dda6', '#d8d2b0', '#e6dcc8']
@@ -250,6 +245,7 @@ const methods = [
   { key: 'scan' as const, label: '扫码支付', icon: '▦' },
   { key: 'card' as const, label: '银行卡', icon: '▤' },
   { key: 'balance' as const, label: '会员储值', icon: '☺' },
+  { key: 'alipay_qr' as const, label: '支付宝扫码', icon: '◉' },
 ]
 
 function add(product: StoreProduct) {
@@ -291,22 +287,139 @@ async function onToggleSoldOut() {
   toast(r.message, !r.ok)
 }
 
+function stopQrPolling() {
+  if (qrTimer !== null) { clearInterval(qrTimer); qrTimer = null }
+}
+const qrClosePending = new Set<string>()
+async function requestCloseQrOrder(id: string) {
+  if (qrClosePending.has(id)) return
+  qrClosePending.add(id)
+  try {
+    const r = await terminal.closeAlipayQrOrder(id)
+    if (!r.ok) toast('关单未成功，系统将稍后自动关闭该订单', true)
+  } finally {
+    qrClosePending.delete(id)
+  }
+}
+function cancelQrPayment() {
+  qrVisible.value = false
+}
+// 弹窗以任何方式关闭（取消支付/关闭按钮/遮罩）时，关闭支付宝侧未支付交易，避免 PENDING 悬挂
+watch(qrVisible, (v, oldV) => {
+  stopQrPolling()
+  if (!v && oldV && qrOrder.value) {
+    const id = qrOrder.value.id
+    qrOrder.value = null
+    void requestCloseQrOrder(id)
+  }
+})
+onUnmounted(() => {
+  stopQrPolling()
+  document.removeEventListener('visibilitychange', onQrVisibilityChange)
+})
+
+function goPaySuccess(order: StoreOrder | null, msg = '收款成功，已记入本店流水') {
+  cart.value = []
+  clearMember()
+  payMethod.value = 'scan'
+  if (!order) return
+  toast(msg)
+  void router.push({ name: 'store-pay-success', query: { orderId: order.id } })
+}
+
+async function handleQrPaid(order: StoreOrder) {
+  stopQrPolling()
+  qrOrder.value = null
+  qrVisible.value = false
+  goPaySuccess(order, '支付宝收款成功，已记入本店流水')
+  // 班次刷新不得阻断支付成功页面跳转
+  void terminal.refreshShift().catch(() => {})
+}
+
+async function pollQrStatus() {
+  if (!qrOrder.value) return
+  if (Date.now() > qrExpireAt.value) {
+    // 到期先主动查一次，避免支付宝回调延迟时误关已支付订单
+    try {
+      const last = await terminal.orderStatus(qrOrder.value.id)
+      if (last.status === 'paid') { handleQrPaid(last); return }
+    } catch { /* 继续按过期处理 */ }
+    stopQrPolling()
+    qrStatusText.value = '二维码已过期，正在关闭订单'
+    qrVisible.value = false
+    toast('二维码已过期，请重新发起支付', true)
+    return
+  }
+  try {
+    const latest = await terminal.orderStatus(qrOrder.value.id)
+    qrPollErrors.value = 0
+    if (latest.status === 'paid') { handleQrPaid(latest); return }
+    if (latest.status === 'closed' || latest.status === 'refunded') {
+      stopQrPolling()
+      qrStatusText.value = '订单已关闭，请重新发起支付'
+      return
+    }
+    qrStatusText.value = '请用沙箱支付宝 App 扫一扫完成付款'
+  } catch (e) {
+    qrPollErrors.value += 1
+    const msg = e instanceof Error ? e.message : '网络异常'
+    qrStatusText.value = `${msg}，正在重试…（也可点「我已支付，刷新状态」）`
+  }
+}
+
+async function checkQrPayment() {
+  if (!qrOrder.value || qrChecking.value) return
+  qrChecking.value = true
+  qrStatusText.value = '正在向支付服务查询订单状态…'
+  try {
+    const latest = await terminal.orderStatus(qrOrder.value.id)
+    qrPollErrors.value = 0
+    if (latest.status === 'paid') { handleQrPaid(latest); return }
+    if (latest.status === 'closed' || latest.status === 'refunded') {
+      stopQrPolling()
+      qrStatusText.value = '订单已关闭，请重新发起支付'
+      toast('订单已关闭，请重新发起支付', true)
+      return
+    }
+    qrStatusText.value = '尚未收到支付结果，请稍候再点「我已支付，刷新状态」'
+  } catch (e) {
+    qrStatusText.value = `查询失败：${e instanceof Error ? e.message : '网络异常'}，请重试`
+  } finally {
+    qrChecking.value = false
+  }
+}
+
+function onQrVisibilityChange() {
+  if (document.visibilityState === 'visible' && qrVisible.value) void pollQrStatus()
+}
+document.addEventListener('visibilitychange', onQrVisibilityChange)
+
+async function startAlipayQr() {
+  const r = await terminal.createAlipayQrOrder({
+    items: cart.value.map((l) => ({ productId: l.product.id, qty: l.qty })),
+    memberId: member.value?.id,
+  })
+  if (!r.ok || !r.qrCode || !r.order) { toast(r.message, true); return }
+  qrOrder.value = r.order
+  qrImage.value = await QRCode.toDataURL(r.qrCode, { width: 220, margin: 2 })
+  qrStatusText.value = '请用沙箱支付宝 App 扫一扫完成付款'
+  qrExpireAt.value = Date.now() + (r.expireSeconds ?? 120) * 1000
+  qrPollErrors.value = 0
+  qrVisible.value = true
+  stopQrPolling()
+  void pollQrStatus()
+  qrTimer = window.setInterval(() => { void pollQrStatus() }, 1000)
+}
+
 async function submitOrder() {
+  if (payMethod.value === 'alipay_qr') { await startAlipayQr(); return }
   const result = await terminal.createOrder({
     items: cart.value.map((l) => ({ productId: l.product.id, qty: l.qty })),
     method: payMethod.value,
     memberId: member.value?.id,
   })
   if (!result.ok) { toast(result.message, true); return }
-  lastOrder.value = result.order ?? null
-  cart.value = []
-  clearMember()
-  payMethod.value = 'scan'
-  stamped.value = false
-  receiptVisible.value = true
-  await nextTick()
-  setTimeout(() => { stamped.value = true }, 260)
-  toast('收款成功，已记入本店流水')
+  goPaySuccess(result.order ?? null)
 }
 </script>
 
@@ -389,7 +502,7 @@ async function submitOrder() {
 }
 .member-info { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .member-meta { font-size: 11px; color: var(--ink-soft); margin: 6px 0 8px; }
-.method-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.method-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .method {
   display: flex; align-items: center; justify-content: center; gap: 5px;
   height: 38px; font-size: 12px; font-family: inherit; cursor: pointer;
@@ -400,6 +513,11 @@ async function submitOrder() {
 .method.active { color: #115e59; border-color: #115e59; background: rgba(17, 94, 89, 0.07); font-weight: 600; }
 .method:disabled { opacity: 0.4; cursor: not-allowed; }
 .method-icon { font-size: 14px; }
+.qr-box { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 6px 0; }
+.qr-img { width: 220px; height: 220px; border: 1px solid var(--line); background: #fff; padding: 8px; }
+.qr-amount { font-size: 22px; font-weight: 600; color: var(--cinnabar); }
+.qr-line { display: flex; gap: 16px; font-size: 12px; color: var(--ink-soft); }
+.qr-tip { font-size: 12px; color: var(--ink-soft); text-align: center; }
 .amount-box {
   margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--line-strong);
   font-size: 12px;
@@ -422,22 +540,6 @@ async function submitOrder() {
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .color-dot.active { border-color: var(--cinnabar); }
-.receipt { text-align: center; padding: 6px 0; font-family: var(--font-serif); }
-.receipt-seal {
-  width: 54px; height: 54px; font-size: 15px; margin: 0 auto 14px;
-  border-radius: 50%; opacity: 0; transform: scale(2) rotate(-20deg);
-  transition: opacity 0.25s, transform 0.25s cubic-bezier(0.2, 1.4, 0.4, 1);
-}
-.receipt-seal.stamped { opacity: 1; transform: scale(1) rotate(-8deg); }
-.receipt-shop { font-size: 13px; color: var(--ink-soft); margin: 4px 0; }
-.receipt-amount { font-size: 30px; color: var(--cinnabar); margin: 8px 0; }
-.receipt-divider { color: var(--ink-faint); font-size: 11px; letter-spacing: 2px; margin: 10px 0; }
-.receipt-row, .receipt-line {
-  display: flex; justify-content: space-between; font-size: 12px; margin: 5px 0;
-}
-.receipt-row span:first-child { color: var(--ink-soft); }
-.receipt-line.off { color: var(--success); }
-.receipt small { display: block; margin-top: 14px; color: var(--ink-faint); font-family: var(--font-sans); }
 @media (max-width: 1100px) {
   .cashier-grid { grid-template-columns: 1fr; }
   .products { grid-template-columns: repeat(4, 1fr); }

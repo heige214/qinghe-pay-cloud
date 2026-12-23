@@ -1,0 +1,325 @@
+package com.qinghe.paycloud.gateway;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qinghe.paycloud.common.BizException;
+import com.qinghe.paycloud.common.ErrorCode;
+import com.qinghe.paycloud.config.AlipayProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * 支付宝沙箱当面付实现：JDK HttpClient + RSA2，无第三方 SDK 依赖。
+ * 2026-12-22 沙箱真机实测通过，三种待签串必须区分：
+ * - 请求签名（getSignContent）：剔除 sign 与空值，保留 sign_type=RSA2；
+ * - 同步 API 响应验签：xxx_response 原始 JSON 子串（含 {}、双引号、\/ 转义）；
+ * - 异步通知验签（getSignCheckContentV1）：剔除 sign 与 sign_type，按 key 升序拼 k=v&...。
+ */
+@Component
+public class AlipaySandboxGateway implements AlipayGateway {
+
+    private static final Logger log = LoggerFactory.getLogger(AlipaySandboxGateway.class);
+    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final ZoneId ZONE_SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
+    private final AlipayProperties props;
+    private final ObjectMapper mapper;
+    private final PrivateKey privateKey;
+    private final PublicKey alipayPublicKey;
+
+    public AlipaySandboxGateway(AlipayProperties props, ObjectMapper mapper) {
+        this.props = props;
+        this.mapper = mapper;
+        PrivateKey pk = null;
+        PublicKey pub = null;
+        if (props.getPrivateKey() != null && !props.getPrivateKey().isBlank()
+                && props.getPublicKey() != null && !props.getPublicKey().isBlank()) {
+            try {
+                pk = loadPrivateKey(props.getPrivateKey());
+                pub = KeyFactory.getInstance("RSA")
+                        .generatePublic(new X509EncodedKeySpec(toDer(props.getPublicKey())));
+            } catch (Exception e) {
+                throw new IllegalStateException("支付宝密钥格式错误，请检查 ALIPAY_PRIVATE_KEY / ALIPAY_PUBLIC_KEY", e);
+            }
+        }
+        this.privateKey = pk;
+        this.alipayPublicKey = pub;
+    }
+
+    /** 携带支付宝 sub_code，供关单等场景区分「交易不存在」与「系统异常」 */
+    private static final class AliBizException extends BizException {
+        private final String subCode;
+
+        AliBizException(String subCode, String msg) {
+            super(ErrorCode.SERVER_ERROR, "支付宝接口失败：" + msg);
+            this.subCode = subCode;
+        }
+    }
+
+    private void requireKeys() {
+        if (privateKey == null || alipayPublicKey == null
+                || props.getAppId() == null || props.getAppId().isBlank()
+                || props.getNotifyUrl() == null || props.getNotifyUrl().isBlank()) {
+            throw new BizException(ErrorCode.SERVER_ERROR,
+                    "支付宝沙箱未配置完整：请设置环境变量 ALIPAY_PRIVATE_KEY 并检查 alipay.* 配置");
+        }
+    }
+
+    @Override
+    public String createQrCode(String outTradeNo, long amountFen, String subject) {
+        requireKeys();
+        if (amountFen <= 0) throw new BizException(ErrorCode.BAD_REQUEST, "支付金额必须大于 0");
+        Map<String, String> biz = new LinkedHashMap<>();
+        biz.put("out_trade_no", outTradeNo);
+        biz.put("total_amount", fenToYuan(amountFen));
+        biz.put("subject", subject);
+        JsonNode resp = execute("alipay.trade.precreate", biz);
+        String qr = resp.path("qr_code").asText("");
+        if (qr.isBlank()) throw new BizException(ErrorCode.SERVER_ERROR, "支付宝未返回收款二维码");
+        return qr;
+    }
+
+    @Override
+    public TradeResult queryTrade(String outTradeNo) {
+        requireKeys();
+        Map<String, String> biz = new LinkedHashMap<>();
+        biz.put("out_trade_no", outTradeNo);
+        JsonNode resp = execute("alipay.trade.query", biz);
+        return new TradeResult(
+                resp.path("trade_status").asText(""),
+                resp.path("trade_no").asText(""),
+                resp.path("total_amount").asText(""));
+    }
+
+    @Override
+    public boolean closeTrade(String outTradeNo) {
+        requireKeys();
+        Map<String, String> biz = new LinkedHashMap<>();
+        biz.put("out_trade_no", outTradeNo);
+        try {
+            execute("alipay.trade.close", biz);
+            return true;
+        } catch (AliBizException e) {
+            // 支付宝侧本就不存在有效交易，视为已关闭，可安全落本地 CLOSED
+            if ("ACQ.TRADE_NOT_EXIST".equals(e.subCode)) {
+                log.info("支付宝交易不存在，视为已关闭 outTradeNo={}", outTradeNo);
+                return true;
+            }
+            log.warn("支付宝关单业务失败 outTradeNo={} subCode={} msg={}", outTradeNo, e.subCode, e.getMessage());
+            return false;
+        } catch (BizException e) {
+            log.warn("支付宝关单失败 outTradeNo={} err={}", outTradeNo, e.getMessage());
+            return false;
+        }
+    }
+
+    @Override
+    public boolean verifyNotify(Map<String, String> params) {
+        requireKeys();
+        if (params == null || params.isEmpty()) return false;
+        String sign = params.get("sign");
+        if (sign == null || sign.isBlank()) return false;
+        // 异步通知验签用 getSignCheckContentV1：剔除 sign 与 sign_type
+        // （与请求签名 getSignContent 不同，后者保留 sign_type，2026-12-22 真机回调实测确认）
+        String content = joinForSign(params, false);
+        log.debug("ALIPAY_NOTIFY_VERIFY keys={} content_len={}", params.keySet(), content.length());
+        return verify(content, sign);
+    }
+
+    /** 发起网关请求，并对同步响应按原始 JSON 子串验签 */
+    private JsonNode execute(String method, Map<String, String> biz) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("app_id", props.getAppId());
+        params.put("method", method);
+        params.put("format", "JSON");
+        params.put("charset", props.getCharset());
+        params.put("sign_type", props.getSignType());
+        params.put("timestamp", TS.format(LocalDateTime.now(ZONE_SHANGHAI)));
+        params.put("version", "1.0");
+        params.put("notify_url", props.getNotifyUrl());
+        try {
+            params.put("biz_content", mapper.writeValueAsString(biz));
+            params.put("sign", sign(joinForSign(params, true)));
+            String form = formEncode(params);
+            HttpRequest req = HttpRequest.newBuilder(URI.create(props.getGateway()))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Content-Type", "application/x-www-form-urlencoded;charset=" + props.getCharset())
+                    .POST(HttpRequest.BodyPublishers.ofString(form, StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (res.statusCode() != 200) {
+                throw new BizException(ErrorCode.SERVER_ERROR, "支付宝网关 HTTP " + res.statusCode());
+            }
+            String raw = res.body();
+            String responseKey = method.replace('.', '_') + "_response";
+            String sign = extractSign(raw);
+            String content = extractResponseJson(raw, responseKey);
+            if (sign == null || content == null || !verify(content, sign)) {
+                throw new BizException(ErrorCode.SERVER_ERROR, "支付宝响应验签失败");
+            }
+            JsonNode node = mapper.readTree(content);
+            if (!"10000".equals(node.path("code").asText())) {
+                String msg = node.path("sub_msg").asText(node.path("msg").asText("支付宝接口调用失败"));
+                String subCode = node.path("sub_code").asText("");
+                log.warn("支付宝接口业务失败 method={} code={} subCode={} msg={}",
+                        method, node.path("code").asText(), subCode, msg);
+                throw new AliBizException(subCode, msg);
+            }
+            return node;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("支付宝网关调用异常 method={} err={}", method, e.getMessage());
+            throw new BizException(ErrorCode.SERVER_ERROR, "支付宝网关调用异常，请稍后重试");
+        }
+    }
+
+    /**
+     * 按 key 升序拼 k=v&...，过滤空值。
+     * @param includeSignType true=请求签名 getSignContent（保留 sign_type）；false=通知验签 getSignCheckContentV1（剔除 sign 与 sign_type）
+     */
+    private String joinForSign(Map<String, String> params, boolean includeSignType) {
+        TreeMap<String, String> sorted = new TreeMap<>();
+        params.forEach((k, v) -> {
+            boolean skip = "sign".equals(k) || (!includeSignType && "sign_type".equals(k));
+            if (!skip && v != null && !v.isEmpty()) {
+                sorted.put(k, v);
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private String sign(String content) throws Exception {
+        Signature signature = Signature.getInstance("SHA256withRSA");
+        signature.initSign(privateKey);
+        signature.update(content.getBytes(StandardCharsets.UTF_8));
+        return Base64.getEncoder().encodeToString(signature.sign());
+    }
+
+    private boolean verify(String content, String sign) {
+        try {
+            Signature signature = Signature.getInstance("SHA256withRSA");
+            signature.initVerify(alipayPublicKey);
+            signature.update(content.getBytes(StandardCharsets.UTF_8));
+            return signature.verify(Base64.getDecoder().decode(sign));
+        } catch (Exception e) {
+            log.warn("支付宝验签异常：{}", e.getMessage());
+            return false;
+        }
+    }
+
+    /** 从原始响应中提取顶层 sign（不修改原始 JSON 转义） */
+    private String extractSign(String raw) throws Exception {
+        JsonNode top = mapper.readTree(raw);
+        return top.path("sign").asText(null);
+    }
+
+    /** 提取 xxx_response 的原始 JSON 子串，保留双引号与 \/ 转义 */
+    private String extractResponseJson(String raw, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + key + "\"\\s*:\\s*").matcher(raw);
+        if (!m.find()) return null;
+        int start = m.end();
+        java.util.regex.Matcher sign = java.util.regex.Pattern
+                .compile(",\\s*\"sign\"\\s*:").matcher(raw);
+        int end = sign.find(start) ? sign.start() : raw.lastIndexOf('}') + 1;
+        return raw.substring(start, end);
+    }
+
+    private String formEncode(Map<String, String> params) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8))
+                    .append('=')
+                    .append(URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8));
+        }
+        return sb.toString();
+    }
+
+    private static String fenToYuan(long fen) {
+        return BigDecimal.valueOf(fen, 2).setScale(2, RoundingMode.UNNECESSARY).toPlainString();
+    }
+
+    private static byte[] toDer(String key) {
+        String clean = key.replaceAll("\\s+", "")
+                .replace("-----BEGIN PUBLIC KEY-----", "")
+                .replace("-----END PUBLIC KEY-----", "")
+                .replace("-----BEGIN PRIVATE KEY-----", "")
+                .replace("-----END PRIVATE KEY-----", "")
+                .replace("-----BEGIN RSA PRIVATE KEY-----", "")
+                .replace("-----END RSA PRIVATE KEY-----", "");
+        return Base64.getDecoder().decode(clean);
+    }
+
+    /** 兼容 PKCS#8 与 PKCS#1（支付宝密钥工具可能生成 RSA PRIVATE KEY） */
+    private static PrivateKey loadPrivateKey(String pemOrBase64) throws Exception {
+        byte[] der = toDer(pemOrBase64);
+        // PKCS#8: 30 ... 02 01 00 30 0d ...；PKCS#1: 30 ... 02 01 00 02 82 ...
+        byte[] pkcs8 = der.length > 6 && (der[0] & 0xFF) == 0x30
+                && der[2] == 0x02 && der[4] == 0x01 && der[5] == 0x02
+                ? wrapPkcs1(der) : der;
+        return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
+    }
+
+    private static byte[] wrapPkcs1(byte[] pkcs1) throws Exception {
+        byte[] algId = new byte[]{0x30, 0x0d, 0x06, 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86,
+                (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00};
+        ByteArrayOutputStream inner = new ByteArrayOutputStream();
+        inner.write(new byte[]{0x02, 0x01, 0x00});
+        inner.write(algId);
+        inner.write(derTag(0x04, pkcs1));
+        return derTag(0x30, inner.toByteArray());
+    }
+
+    private static byte[] derTag(int tag, byte[] content) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(tag);
+        int len = content.length;
+        if (len < 128) {
+            out.write(len);
+        } else if (len < 256) {
+            out.write(0x81);
+            out.write(len);
+        } else {
+            out.write(0x82);
+            out.write((len >> 8) & 0xFF);
+            out.write(len & 0xFF);
+        }
+        out.write(content);
+        return out.toByteArray();
+    }
+}
