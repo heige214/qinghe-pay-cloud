@@ -5006,6 +5006,237 @@ paths:
                         type: array
                         items: { $ref: "#/components/schemas/AdminOrgSetting" }
 
+  # ============================================================
+  # 管理后台 11 开放平台接口追加（2026-12-23）
+  # ============================================================
+
+  /admin/open-apps:
+    get:
+      tags: [开放平台]
+      summary: 开放平台应用分页查询（keyword/status；不返回任何密钥或哈希）
+      x-required-permission: open:app:view
+      x-portal: ADMIN
+      parameters:
+        - name: keyword
+          in: query
+          description: 应用名称 / appKey
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: integer, enum: [0, 1] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenAppPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenAppPage" }
+    post:
+      tags: [开放平台]
+      summary: 创建应用（生成唯一 appKey 与随机 appSecret，明文 secret 仅本次返回）
+      x-required-permission: open:app:create
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOpenAppCreateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenAppSecret；appKey 重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenAppSecret" }
+
+  /admin/open-apps/{id}/status:
+    patch:
+      tags: [开放平台]
+      summary: 应用启停（写审计日志）
+      x-required-permission: open:app:create
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOpenAppStatusReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenApp；应用不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenApp" }
+
+  /admin/open-apps/{id}/rotate-secret:
+    post:
+      tags: [开放平台]
+      summary: 轮换应用密钥（重新生成 appSecret，明文仅本次返回，审计 OPEN_KEY_ROTATE）
+      x-required-permission: open:key:rotate
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenAppSecret；应用不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenAppSecret" }
+
+  /admin/open-apps/{id}/keys:
+    get:
+      tags: [开放平台]
+      summary: 应用 API 密钥列表（仅 id/name/keyPrefix/status/lastUsedAt/createdAt，不含 hash/明文）
+      x-required-permission: open:app:view
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenApiKey 数组；应用不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOpenApiKey" }
+    post:
+      tags: [开放平台]
+      summary: 创建 API 密钥（生成 prefix + 随机 key，明文仅本次返回，库中只存 prefix + SHA-256 hash）
+      x-required-permission: open:key:create
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOpenApiKeyCreateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenApiKeyCreated；应用不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenApiKeyCreated" }
+
+  /admin/open-apps/{id}/webhook:
+    get:
+      tags: [开放平台]
+      summary: 查询应用 Webhook 配置（不返回 signingSecret；未配置 data 为空）
+      x-required-permission: open:webhook:view
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenWebhook
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenWebhook" }
+    put:
+      tags: [开放平台]
+      summary: 保存 Webhook 配置（upsert；首次生成 signingSecret 仅本次返回，写审计日志）
+      x-required-permission: open:webhook:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOpenWebhookSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenWebhook；URL 非 http/https 返回 10001，应用不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenWebhook" }
+
+  /admin/open-call-logs:
+    get:
+      tags: [开放平台]
+      summary: API 调用日志分页查询（apiKeyId/endpoint 关键词/statusCode/日期范围）
+      x-required-permission: open:call:log:view
+      x-portal: ADMIN
+      parameters:
+        - name: apiKeyId
+          in: query
+          schema: { type: string }
+        - name: endpoint
+          in: query
+          description: 接口路径关键词
+          schema: { type: string }
+        - name: statusCode
+          in: query
+          schema: { type: integer }
+        - name: startDate
+          in: query
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          schema: { type: string, format: date }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOpenCallLogPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOpenCallLogPage" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6342,3 +6573,119 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/AdminOrgSettingItem" }
+
+    # ---------- 管理后台 11 开放平台（2026-12-23 追加） ----------
+
+    AdminOpenApp:
+      type: object
+      description: 应用列表项（绝不含 app_secret_hash）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        appKey: { type: string }
+        status: { type: integer, enum: [0, 1] }
+        lastUsedAt: { type: string, nullable: true }
+        createdAt: { type: string }
+
+    AdminOpenAppPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOpenApp" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOpenAppCreateReq:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 64 }
+
+    AdminOpenAppStatusReq:
+      type: object
+      required: [status]
+      properties:
+        status: { type: integer, enum: [0, 1] }
+
+    AdminOpenAppSecret:
+      type: object
+      description: 创建应用 / 轮换密钥响应；appSecret 明文仅本次返回
+      properties:
+        id: { type: string }
+        name: { type: string }
+        appKey: { type: string }
+        appSecret: { type: string, description: 明文密钥，仅本次响应返回，服务端只存 SHA-256 哈希 }
+        status: { type: integer, enum: [0, 1] }
+        createdAt: { type: string }
+
+    AdminOpenApiKey:
+      type: object
+      description: 密钥列表项（不含 hash/明文）
+      properties:
+        id: { type: string }
+        name: { type: string }
+        keyPrefix: { type: string }
+        status: { type: integer, enum: [0, 1] }
+        lastUsedAt: { type: string, nullable: true }
+        createdAt: { type: string }
+
+    AdminOpenApiKeyCreated:
+      type: object
+      description: 创建密钥响应；apiKey 明文仅本次返回
+      properties:
+        id: { type: string }
+        name: { type: string }
+        keyPrefix: { type: string }
+        apiKey: { type: string, description: 完整明文 API Key，仅本次响应返回 }
+        status: { type: integer, enum: [0, 1] }
+        createdAt: { type: string }
+
+    AdminOpenApiKeyCreateReq:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 64 }
+
+    AdminOpenWebhook:
+      type: object
+      properties:
+        id: { type: string }
+        url: { type: string }
+        subscribedEvents:
+          type: array
+          items: { type: string }
+        status: { type: integer, enum: [0, 1] }
+        createdAt: { type: string }
+        signingSecret: { type: string, nullable: true, description: 仅首次保存生成时返回一次，查询不返回 }
+
+    AdminOpenWebhookSaveReq:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, description: 须以 http:// 或 https:// 开头 }
+        subscribedEvents:
+          type: array
+          items: { type: string }
+        status: { type: integer, enum: [0, 1], description: 留空默认 1 启用 }
+
+    AdminOpenCallLog:
+      type: object
+      properties:
+        id: { type: string }
+        apiKeyId: { type: string, nullable: true }
+        endpoint: { type: string }
+        statusCode: { type: integer }
+        costMs: { type: integer }
+        createdAt: { type: string }
+
+    AdminOpenCallLogPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOpenCallLog" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
