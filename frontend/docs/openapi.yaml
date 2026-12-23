@@ -4082,6 +4082,604 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/AdminProductItem" }
 
+  # ============================================================
+  # 管理后台 12 组织与系统接口追加（2026-12-23）
+  # ============================================================
+
+  /admin/org/users:
+    get:
+      tags: [权限与组织]
+      summary: 后台员工账号分页查询（keyword 账号/姓名/手机号，status，仅后台员工）
+      x-required-permission: org:user:list
+      x-portal: ADMIN
+      parameters:
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: integer, enum: [0, 1] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgUserPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgUserPage" }
+    post:
+      tags: [权限与组织]
+      summary: 新建后台员工账号（默认密码 123456 BCrypt；roleId 可选，仅允许 ADMIN 端角色）
+      x-required-permission: org:user:create
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgUserCreateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgUser；账号重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgUser" }
+
+  /admin/org/users/{id}:
+    put:
+      tags: [权限与组织]
+      summary: 编辑后台员工（改姓名/手机号；resetPassword=true 重置密码为 123456 并 permVersion+1）
+      x-required-permission: org:user:update
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgUserUpdateReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgUser；账号不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgUser" }
+
+  /admin/org/users/{id}/status:
+    patch:
+      tags: [权限与组织]
+      summary: 员工账号启停（禁止停用当前账号/最后一个启用超管；变更后 permVersion+1）
+      x-required-permission: org:user:disable
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgUserStatusReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgUser；停用自己或最后一个启用超管返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgUser" }
+
+  /admin/org/users/{id}/roles:
+    put:
+      tags: [权限与组织]
+      summary: 分配后台角色（roleId/scopeType/scopeIds，更新 sys_user_role；命中 SoD 返回 20005 并记审计）
+      x-required-permission: org:role:grant
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgUserRolesReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgUser（permVersion+1）；命中 sys_sod_constraint 返回 20005
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgUser" }
+
+  /admin/org/roles:
+    get:
+      tags: [权限与组织]
+      summary: 角色列表（只读，可按 portal 筛选）
+      x-required-permission: org:role:grant
+      x-portal: ADMIN
+      parameters:
+        - name: portal
+          in: query
+          schema: { type: string, enum: [ADMIN, STORE] }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgRole 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgRole" }
+
+  /admin/org/roles/{id}/permissions:
+    get:
+      tags: [权限与组织]
+      summary: 角色权限点列表（只读，内置角色不提供编辑）
+      x-required-permission: org:role:grant
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgPermission 数组；角色不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgPermission" }
+
+  /admin/org/permissions:
+    get:
+      tags: [权限与组织]
+      summary: 全部权限点（按模块分组，只读）
+      x-required-permission: org:role:grant
+      x-portal: ADMIN
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgPermissionGroup 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgPermissionGroup" }
+
+  /admin/org/approval-groups:
+    get:
+      tags: [权限与组织]
+      summary: 审批组列表（含成员）
+      x-required-permission: org:approval:manage
+      x-portal: ADMIN
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgApprovalGroup 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgApprovalGroup" }
+    post:
+      tags: [权限与组织]
+      summary: 新增审批组（级别唯一，成员写入 sys_approval_group_member）
+      x-required-permission: org:approval:manage
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgApprovalGroupSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgApprovalGroup；级别重复或成员不存在返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgApprovalGroup" }
+
+  /admin/org/approval-groups/{id}:
+    put:
+      tags: [权限与组织]
+      summary: 编辑审批组（级别唯一，成员全量同步）
+      x-required-permission: org:approval:manage
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgApprovalGroupSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgApprovalGroup；审批组不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgApprovalGroup" }
+    delete:
+      tags: [权限与组织]
+      summary: 删除审批组（同步删除成员）
+      x-required-permission: org:approval:manage
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；审批组不存在返回 10002
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/org/invoice-settings:
+    get:
+      tags: [系统]
+      summary: 开票设置查询（按租户，未配置 data 为空）
+      x-required-permission: system:invoice:view
+      x-portal: ADMIN
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgInvoiceSettings 或空
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgInvoiceSettings" }
+    put:
+      tags: [系统]
+      summary: 开票设置保存（按租户 upsert；taxRate 为万分比整数，600=6%）
+      x-required-permission: system:invoice:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgInvoiceSettingsSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgInvoiceSettings；开票主体/税号为空返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgInvoiceSettings" }
+
+  /admin/org/notification-templates:
+    get:
+      tags: [系统]
+      summary: 通知模板分页查询（channel/triggerEvent/keyword）
+      x-required-permission: system:notification:view
+      x-portal: ADMIN
+      parameters:
+        - name: channel
+          in: query
+          schema: { type: string, enum: [SMS, EMAIL, WECOM] }
+        - name: triggerEvent
+          in: query
+          schema: { type: string }
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgNotificationTemplatePage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgNotificationTemplatePage" }
+    post:
+      tags: [系统]
+      summary: 新增通知模板（同渠道+触发事件唯一）
+      x-required-permission: system:notification:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgNotificationTemplateSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgNotificationTemplate；重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgNotificationTemplate" }
+
+  /admin/org/notification-templates/{id}:
+    put:
+      tags: [系统]
+      summary: 编辑通知模板
+      x-required-permission: system:notification:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgNotificationTemplateSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgNotificationTemplate；模板不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgNotificationTemplate" }
+    delete:
+      tags: [系统]
+      summary: 删除通知模板
+      x-required-permission: system:notification:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；模板不存在返回 10002
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/org/compliance-documents:
+    get:
+      tags: [系统]
+      summary: 合规资料分页查询（docType/keyword）
+      x-required-permission: system:compliance:view
+      x-portal: ADMIN
+      parameters:
+        - name: docType
+          in: query
+          schema: { type: string }
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgComplianceDocumentPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgComplianceDocumentPage" }
+    post:
+      tags: [系统]
+      summary: 新增合规资料（填文件 URL，不做真实上传）
+      x-required-permission: system:compliance:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgComplianceDocumentSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgComplianceDocument
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgComplianceDocument" }
+
+  /admin/org/compliance-documents/{id}:
+    delete:
+      tags: [系统]
+      summary: 删除合规资料
+      x-required-permission: system:compliance:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；资料不存在返回 10002
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/org/login-logs:
+    get:
+      tags: [审计]
+      summary: 登录日志分页查询（username/result/startDate/endDate）
+      x-required-permission: system:login:log:view
+      x-portal: ADMIN
+      parameters:
+        - name: username
+          in: query
+          schema: { type: string }
+        - name: result
+          in: query
+          schema: { type: string, enum: [SUCCESS, FAIL, ABNORMAL] }
+        - name: startDate
+          in: query
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          schema: { type: string, format: date }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgLoginLogPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgLoginLogPage" }
+
+  /admin/org/audit-logs:
+    get:
+      tags: [审计]
+      summary: 审计日志分页查询（按 audit:log:view 判权，超管/CFO/财务总监/风控/审批人可查）
+      x-required-permission: audit:log:view
+      x-portal: ADMIN
+      parameters:
+        - name: actorId
+          in: query
+          schema: { type: string }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: resourceType
+          in: query
+          schema: { type: string }
+        - name: result
+          in: query
+          schema: { type: string, enum: [SUCCESS, DENY] }
+        - name: startDate
+          in: query
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          schema: { type: string, format: date }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgAuditLogPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminOrgAuditLogPage" }
+
+  /admin/org/settings:
+    get:
+      tags: [系统]
+      summary: 系统设置查询（company_settings 全部配置项）
+      x-required-permission: org:system:config
+      x-portal: ADMIN
+      responses:
+        "200":
+          description: 成功，data 为 AdminOrgSetting 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgSetting" }
+    put:
+      tags: [系统]
+      summary: 保存系统设置（按 configKey upsert）
+      x-required-permission: org:system:config
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminOrgSettingSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为最新的 AdminOrgSetting 数组
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AdminOrgSetting" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -5018,3 +5616,298 @@ components:
           type: array
           description: 全量覆盖商品适用门店
           items: { type: string }
+
+    # ---------- 管理后台 12 组织与系统（2026-12-23 追加） ----------
+
+    AdminOrgUserRole:
+      type: object
+      properties:
+        roleId: { type: string }
+        roleName: { type: string }
+        portal: { type: string, enum: [ADMIN, STORE] }
+        scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE] }
+        scopeIds:
+          type: array
+          items: { type: string }
+
+    AdminOrgUser:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        realName: { type: string }
+        phone: { type: string, nullable: true }
+        status: { type: integer, enum: [0, 1] }
+        storeId: { type: string, nullable: true }
+        storeName: { type: string, nullable: true }
+        permVersion: { type: integer }
+        lastLoginAt: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true }
+        roles:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgUserRole" }
+
+    AdminOrgUserPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgUser" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOrgUserCreateReq:
+      type: object
+      required: [username, realName]
+      properties:
+        username: { type: string }
+        realName: { type: string }
+        phone: { type: string, nullable: true }
+        roleId: { type: string, nullable: true, description: 可选，仅允许 ADMIN 端角色 }
+        scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE], description: 默认 ALL_GROUP }
+        scopeIds:
+          type: array
+          items: { type: string }
+
+    AdminOrgUserUpdateReq:
+      type: object
+      required: [realName]
+      properties:
+        realName: { type: string }
+        phone: { type: string, nullable: true }
+        resetPassword: { type: boolean, description: true 时重置密码为 123456 并 permVersion+1 }
+
+    AdminOrgUserStatusReq:
+      type: object
+      required: [status]
+      properties:
+        status: { type: integer, enum: [0, 1] }
+
+    AdminOrgUserRolesReq:
+      type: object
+      required: [roleId]
+      properties:
+        roleId: { type: string }
+        scopeType: { type: string, enum: [ALL_GROUP, REGION, PLATFORM_ENTITY, STORE], description: 默认 ALL_GROUP }
+        scopeIds:
+          type: array
+          items: { type: string }
+
+    AdminOrgRole:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        portal: { type: string, enum: [ADMIN, STORE] }
+        isBuiltin: { type: boolean }
+        description: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true }
+
+    AdminOrgPermission:
+      type: object
+      properties:
+        id: { type: string }
+        module: { type: string }
+        name: { type: string }
+        isFund: { type: boolean }
+        isSensitive: { type: boolean }
+        description: { type: string, nullable: true }
+
+    AdminOrgPermissionGroup:
+      type: object
+      properties:
+        module: { type: string }
+        permissions:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgPermission" }
+
+    AdminOrgApprovalMember:
+      type: object
+      properties:
+        userId: { type: string }
+        userName: { type: string }
+        username: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+
+    AdminOrgApprovalGroup:
+      type: object
+      properties:
+        id: { type: string }
+        level: { type: integer }
+        name: { type: string }
+        amountMin: { type: integer, format: int64, description: 触发金额下限（分） }
+        members:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgApprovalMember" }
+
+    AdminOrgApprovalGroupSaveReq:
+      type: object
+      required: [level, name]
+      properties:
+        level: { type: integer, minimum: 1, maximum: 99 }
+        name: { type: string }
+        amountMin: { type: integer, format: int64, minimum: 0, description: 触发金额下限（分），默认 0 }
+        memberIds:
+          type: array
+          items: { type: string }
+
+    AdminOrgInvoiceSettings:
+      type: object
+      properties:
+        id: { type: string }
+        invoiceTitle: { type: string }
+        taxNo: { type: string }
+        bankName: { type: string, nullable: true }
+        bankAccount: { type: string, nullable: true }
+        bankAddress: { type: string, nullable: true }
+        taxRate: { type: integer, description: 税率，万分比整数（600=6%） }
+        invoiceFlow: { type: string, nullable: true }
+        updatedBy: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true }
+
+    AdminOrgInvoiceSettingsSaveReq:
+      type: object
+      required: [invoiceTitle, taxNo]
+      properties:
+        invoiceTitle: { type: string }
+        taxNo: { type: string }
+        bankName: { type: string, nullable: true }
+        bankAccount: { type: string, nullable: true }
+        bankAddress: { type: string, nullable: true }
+        taxRate: { type: integer, minimum: 0, maximum: 10000, description: 税率，万分比整数（600=6%） }
+        invoiceFlow: { type: string, nullable: true }
+
+    AdminOrgNotificationTemplate:
+      type: object
+      properties:
+        id: { type: string }
+        channel: { type: string, enum: [SMS, EMAIL, WECOM] }
+        triggerEvent: { type: string }
+        content: { type: string }
+        status: { type: integer, enum: [0, 1] }
+        createdAt: { type: string, nullable: true }
+
+    AdminOrgNotificationTemplatePage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgNotificationTemplate" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOrgNotificationTemplateSaveReq:
+      type: object
+      required: [channel, triggerEvent, content]
+      properties:
+        channel: { type: string, enum: [SMS, EMAIL, WECOM] }
+        triggerEvent: { type: string }
+        content: { type: string }
+        status: { type: integer, enum: [0, 1], description: 留空默认 1 启用 }
+
+    AdminOrgComplianceDocument:
+      type: object
+      properties:
+        id: { type: string }
+        docType: { type: string }
+        fileName: { type: string }
+        fileUrl: { type: string }
+        expireDate: { type: string, nullable: true, description: yyyy-MM-dd }
+        uploadedBy: { type: string, nullable: true }
+        uploadedByName: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true }
+
+    AdminOrgComplianceDocumentPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgComplianceDocument" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOrgComplianceDocumentSaveReq:
+      type: object
+      required: [docType, fileName, fileUrl]
+      properties:
+        docType: { type: string }
+        fileName: { type: string }
+        fileUrl: { type: string }
+        expireDate: { type: string, nullable: true, description: yyyy-MM-dd }
+
+    AdminOrgLoginLog:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        userId: { type: string, nullable: true }
+        storeId: { type: string, nullable: true }
+        loginMethod: { type: string, nullable: true }
+        result: { type: string, enum: [SUCCESS, FAIL, ABNORMAL] }
+        ip: { type: string, nullable: true }
+        userAgent: { type: string, nullable: true }
+        createdAt: { type: string }
+
+    AdminOrgLoginLogPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgLoginLog" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOrgAuditLog:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        actorId: { type: string, nullable: true }
+        actorName: { type: string, nullable: true }
+        portal: { type: string, nullable: true }
+        action: { type: string }
+        resourceType: { type: string, nullable: true }
+        resourceId: { type: string, nullable: true }
+        result: { type: string, enum: [SUCCESS, DENY] }
+        denyCode: { type: string, nullable: true }
+        permission: { type: string, nullable: true }
+        ip: { type: string, nullable: true }
+        detail: { type: string, nullable: true, description: after_value JSON 字符串 }
+        createdAt: { type: string }
+
+    AdminOrgAuditLogPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgAuditLog" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminOrgSetting:
+      type: object
+      properties:
+        id: { type: string }
+        configKey: { type: string }
+        configValue: { type: string, nullable: true }
+        updatedBy: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true }
+
+    AdminOrgSettingItem:
+      type: object
+      required: [configKey]
+      properties:
+        configKey: { type: string }
+        configValue: { type: string, nullable: true }
+
+    AdminOrgSettingSaveReq:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AdminOrgSettingItem" }
