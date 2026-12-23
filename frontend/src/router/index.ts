@@ -12,6 +12,7 @@ import AccountView from '@/views/admin/AccountView.vue'
 import SettlementView from '@/views/admin/SettlementView.vue'
 import TransferView from '@/views/admin/TransferView.vue'
 import ChannelView from '@/views/admin/ChannelView.vue'
+import RiskView from '@/views/admin/RiskView.vue'
 import CashierView from '@/views/store/CashierView.vue'
 import StoreFlowView from '@/views/store/StoreFlowView.vue'
 import StoreMemberView from '@/views/store/StoreMemberView.vue'
@@ -80,6 +81,7 @@ const adminPageComponents: Record<string, Component> = {
   split: AccountView,
   settlement: SettlementView,
   transfer: TransferView,
+  risk: RiskView,
 }
 
 const adminChildren: RouteRecordRaw[] = adminModules.map((m, i) => ({
