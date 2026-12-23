@@ -2,9 +2,12 @@ package com.qinghe.paycloud.gateway;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
+import com.qinghe.paycloud.common.TraceContext;
 import com.qinghe.paycloud.config.AlipayProperties;
+import com.qinghe.paycloud.service.ChannelMetricsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -52,12 +55,14 @@ public class AlipaySandboxGateway implements AlipayGateway {
 
     private final AlipayProperties props;
     private final ObjectMapper mapper;
+    private final ChannelMetricsService metrics;
     private final PrivateKey privateKey;
     private final PublicKey alipayPublicKey;
 
-    public AlipaySandboxGateway(AlipayProperties props, ObjectMapper mapper) {
+    public AlipaySandboxGateway(AlipayProperties props, ObjectMapper mapper, ChannelMetricsService metrics) {
         this.props = props;
         this.mapper = mapper;
+        this.metrics = metrics;
         PrivateKey pk = null;
         PublicKey pub = null;
         if (props.getPrivateKey() != null && !props.getPrivateKey().isBlank()
@@ -74,13 +79,28 @@ public class AlipaySandboxGateway implements AlipayGateway {
         this.alipayPublicKey = pub;
     }
 
-    /** 携带支付宝 sub_code，供关单等场景区分「交易不存在」与「系统异常」 */
-    private static final class AliBizException extends BizException {
+    /** 携带支付宝 sub_code，供关单、前端提示与运维日志区分「参数/重复单号」与「系统异常」 */
+    public static final class AliBizException extends BizException {
         private final String subCode;
 
         AliBizException(String subCode, String msg) {
-            super(ErrorCode.SERVER_ERROR, "支付宝接口失败：" + msg);
+            super(classify(subCode), "支付宝接口失败"
+                    + (subCode == null || subCode.isBlank() ? "" : "[" + subCode + "]")
+                    + "：" + msg);
             this.subCode = subCode;
+        }
+
+        public String subCode() {
+            return subCode;
+        }
+
+        private static int classify(String subCode) {
+            String c = subCode == null ? "" : subCode;
+            if (c.startsWith("ACQ.") || c.startsWith("ILLEGAL") || c.startsWith("INVALID")
+                    || c.startsWith("isv.")) {
+                return ErrorCode.BAD_REQUEST;
+            }
+            return ErrorCode.SERVER_ERROR;
         }
     }
 
@@ -142,6 +162,28 @@ public class AlipaySandboxGateway implements AlipayGateway {
     }
 
     @Override
+    public String refund(String outTradeNo, String tradeNo, long amountFen, String reason) {
+        requireKeys();
+        if (amountFen <= 0) throw new BizException(ErrorCode.BAD_REQUEST, "退款金额必须大于 0");
+        Map<String, String> biz = new LinkedHashMap<>();
+        biz.put("out_trade_no", outTradeNo);
+        if (tradeNo != null && !tradeNo.isBlank()) biz.put("trade_no", tradeNo);
+        biz.put("refund_amount", fenToYuan(amountFen));
+        String outRequestNo = "RF" + outTradeNo + "_" + amountFen;
+        biz.put("out_request_no", outRequestNo);
+        if (reason != null && !reason.isBlank()) biz.put("refund_reason", reason);
+        JsonNode resp = execute("alipay.trade.refund", biz);
+        // 当面付退款响应在部分沙箱/通道下不返回 refund_id，以 out_request_no（幂等键）作为退款凭据，
+        // 避免「支付宝已真实退款、本地却因缺字段回滚导致账实不符」
+        String refundId = resp.path("refund_id").asText("");
+        if (refundId.isBlank()) refundId = outRequestNo;
+        log.info("支付宝原路退款成功 outTradeNo={} refundNo={} fundChange={} refundFee={}",
+                outTradeNo, refundId, resp.path("fund_change").asText(""),
+                resp.path("refund_fee").asText(""));
+        return refundId;
+    }
+
+    @Override
     public boolean verifyNotify(Map<String, String> params) {
         requireKeys();
         if (params == null || params.isEmpty()) return false;
@@ -154,8 +196,39 @@ public class AlipaySandboxGateway implements AlipayGateway {
         return verify(content, sign);
     }
 
-    /** 发起网关请求，并对同步响应按原始 JSON 子串验签 */
+    /** 发起网关请求，并对同步响应按原始 JSON 子串验签；统一记录真实耗时与成败用于渠道监控 */
     private JsonNode execute(String method, Map<String, String> biz) {
+        String tenantId = requireTenant();
+        long started = System.nanoTime();
+        boolean ok = false;
+        try {
+            JsonNode node = doExecute(method, biz);
+            ok = true;
+            return node;
+        } catch (BizException e) {
+            log.warn("支付宝网关业务失败 traceId={} method={} code={} msg={}",
+                    TraceContext.current(), method, e.getCode(), e.getMessage());
+            throw e;
+        } finally {
+            long elapsedMs = Math.max(0, (System.nanoTime() - started) / 1_000_000);
+            try {
+                metrics.record(tenantId, props.getChannelId(), ok, elapsedMs, false);
+            } catch (Exception ignored) {
+                // 监控埋点异常不得影响支付主链路
+            }
+        }
+    }
+
+    /** 网关调用必须处于明确的租户上下文，禁止默认 T001 造成多租户埋点串户 */
+    private static String requireTenant() {
+        var ctx = AuthContext.get();
+        if (ctx == null || ctx.getTenantId() == null || ctx.getTenantId().isBlank()) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "支付宝网关调用缺少租户上下文");
+        }
+        return ctx.getTenantId();
+    }
+
+    private JsonNode doExecute(String method, Map<String, String> biz) {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("app_id", props.getAppId());
         params.put("method", method);

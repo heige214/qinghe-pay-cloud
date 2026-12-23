@@ -6,11 +6,13 @@ const BASE_URL = '/api/v1'
 /** 业务错误：code 为后端统一响应信封里的错误码 */
 export class ApiError extends Error {
   code: number
+  traceId?: string
 
-  constructor(code: number, message: string) {
+  constructor(code: number, message: string, traceId?: string) {
     super(message)
     this.name = 'ApiError'
     this.code = code
+    this.traceId = traceId
   }
 }
 
@@ -59,7 +61,7 @@ export async function http<T>(path: string, options: HttpOptions = {}): Promise<
 
   if (json.code !== 0) {
     if (json.code === 20001) setSession(null)
-    throw new ApiError(json.code, json.message || '请求失败')
+    throw new ApiError(json.code, json.message || '请求失败', json.traceId)
   }
   return json.data
 }

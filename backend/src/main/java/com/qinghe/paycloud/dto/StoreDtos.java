@@ -42,7 +42,8 @@ public final class StoreDtos {
             long subtotal, long discount, long amount,
             String method, String memberId, String memberName,
             String status, String cashierId, String cashierName,
-            String createdAt, String refundAt, String refundBy
+            String createdAt, String refundAt, String refundBy,
+            String tradeNo, String channelId
     ) {
     }
 

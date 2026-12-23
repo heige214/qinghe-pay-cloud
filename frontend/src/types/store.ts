@@ -51,6 +51,8 @@ export interface StoreOrder {
   createdAt: string
   refundAt?: string
   refundBy?: string
+  tradeNo?: string
+  channelId?: string
 }
 
 /** 本店会员 */

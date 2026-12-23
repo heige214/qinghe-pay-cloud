@@ -267,11 +267,18 @@ const statusTabs = [
 const STATUS_LABELS: Record<string, string> = {
   SUCCESS: '支付成功', PARTIAL_REFUNDED: '部分退款', REFUNDED: '已退款', PENDING: '待支付', FAILED: '支付失败', ABNORMAL: '异常',
 }
-const SPLIT_STATUS_LABELS: Record<string, string> = { SPLIT: '已分账', PENDING: '待分账', REFUNDED: '已冲销' }
+const SPLIT_STATUS_LABELS: Record<string, string> = {
+  PENDING_SPLIT: '待分账', PENDING: '待分账', SPLIT: '已分账',
+  SPLIT_FAILED: '分账失败', MANUAL_REVIEW: '待人工处理',
+  REVERSED: '已冲销', REFUNDED: '已退款',
+}
 function statusLabel(s: string): string { return STATUS_LABELS[s] || s || '—' }
 function splitStatusLabel(s: string): string { return SPLIT_STATUS_LABELS[s] || s || '—' }
 function payMethodName(m: string): string {
-  return ({ scan: '扫码支付', card: '银行卡', balance: '会员储值', SCAN: '扫码支付', CARD: '银行卡', BALANCE: '会员储值' } as Record<string, string>)[m] || m || '—'
+  return ({
+    scan: '扫码支付', card: '银行卡', balance: '会员储值', alipay_qr: '支付宝扫码',
+    SCAN: '扫码支付', CARD: '银行卡', BALANCE: '会员储值', ALIPAY_QR: '支付宝扫码',
+  } as Record<string, string>)[m] || m || '—'
 }
 
 const canRefundView = computed(() => can('refund:view'))

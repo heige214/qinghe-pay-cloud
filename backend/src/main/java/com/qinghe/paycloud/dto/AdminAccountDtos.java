@@ -62,7 +62,8 @@ public final class AdminAccountDtos {
 
     /** 顶部指标（金额分） */
     public record OverviewVo(Long mainBalance, long subAccountCount,
-                             long todaySplitAmount, long pendingCount) {}
+                             long todaySplitAmount, long pendingCount,
+                             long retryingCount, long manualReviewCount) {}
 
     // ---- 分账记录（F8/F9/F10/F11）----
 

@@ -20,6 +20,12 @@ public class ChannelLog {
     private String channelId;
     private String level;
     private String content;
+    @TableField("event_type")
+    private String eventType;
+    @TableField("response_ms")
+    private Integer responseMs;
+    @TableField("trace_id")
+    private String traceId;
     @TableField("created_at")
     private LocalDateTime createdAt;
 }

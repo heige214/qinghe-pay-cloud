@@ -37,6 +37,14 @@ split:
 settlement:
   batch-interval-ms: ${SETTLEMENT_BATCH_INTERVAL_MS:300000}
 
+# 03 渠道中心：真实网关埋点告警阈值与通道顺序（未开通通道仅用于记账式路由，不伪造真实资金通道）
+channel:
+  latency-threshold-ms: ${CHANNEL_LATENCY_THRESHOLD_MS:3000}
+  # 命中路由规则后的备用通道顺序；首个 ENABLED 且支持当前支付方式的通道胜出
+  fallback-sequence: ${CHANNEL_FALLBACK_SEQUENCE:CH_ALIPAY,CH_WECHAT}
+  # 已接入真实支付网关的渠道；其余仅记账式路由，真实下单时自动切换并留痕
+  live-gateways: ${CHANNEL_LIVE_GATEWAYS:CH_ALIPAY}
+
 # 支付宝当面付（沙箱）：应用私钥仅通过环境变量 ALIPAY_PRIVATE_KEY 注入，禁止写入代码库与日志
 alipay:
   app-id: ${ALIPAY_APP_ID:9021000175606717}

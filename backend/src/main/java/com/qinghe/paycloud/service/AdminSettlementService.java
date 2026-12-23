@@ -298,16 +298,49 @@ public class AdminSettlementService {
                 .eq(SettlementBatch::getBatchNo, batchNo));
         if (!exists.isEmpty()) return toBatchVo(exists.get(0), subjectByBatch(), itemCounts(), arrivedTimes());
 
-        // 最低结算额门槛：未达门槛顺延下一期（演示口径：期间 SUCCESS 分账额；
-        // 演示数据无按主体账单维度，门槛校验记入审计提示，不阻断批次生成，避免演示卡死）
-        if (rule != null && rule.getMinAmount() != null && rule.getMinAmount() > 0) {
-            long due = dueAmountForSubject(subjectType, start, end);
-            if (due < rule.getMinAmount()) {
-                auditService.record("SETTLEMENT_THRESHOLD_DEFER", "settlement_rule", rule.getId(),
-                        Map.of("subjectType", subjectType, "due", due, "minAmount", rule.getMinAmount(),
-                                "note", "应结未达门槛，演示环境仅提示顺延，不阻断"));
-            }
+        // 按期间 SUCCESS 分账记录汇总该主体的真实应结明细，无应结数据不生成 0 元空壳批次
+        // 取 SUCCESS 与 REVERSED 净额，避免已退款冲销的订单被重复计入应结
+        List<SplitRecord> periodSplits = splitRecordMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                .in(SplitRecord::getStatus, "SUCCESS", "REVERSED")
+                .ge(SplitRecord::getCreatedAt, start.atStartOfDay())
+                .le(SplitRecord::getCreatedAt, end.plusDays(1).atStartOfDay()));
+        Map<String, Account> accountById = accountMapper.selectList(null).stream()
+                .collect(Collectors.toMap(Account::getId, a -> a, (a, b) -> a));
+        String expectedType = switch (subjectType) {
+            case "CHAIN_STORE" -> "STORE_SUB";
+            case "SUB_MERCHANT" -> "SUB_MERCHANT";
+            case "HQ" -> "PROFIT";
+            case "CORPORATE" -> "PLATFORM_FEE";
+            default -> "";
+        };
+        Map<String, Long> dueByAccount = new LinkedHashMap<>();
+        Map<String, String> storeByAccount = new LinkedHashMap<>();
+        for (SplitRecord sr : periodSplits) {
+            Account acc = accountById.get(sr.getReceiverAccountId());
+            if (acc == null || !expectedType.equals(acc.getType())) continue;
+            long signed = sr.getAmount() == null ? 0L : sr.getAmount();
+            if ("REVERSED".equals(sr.getStatus())) signed = -Math.abs(signed);
+            dueByAccount.merge(acc.getId(), signed, Long::sum);
+            storeByAccount.putIfAbsent(acc.getId(), acc.getOwnerId());
         }
+        long due = dueByAccount.values().stream().mapToLong(Long::longValue).sum();
+        if (rule != null && rule.getMinAmount() != null && rule.getMinAmount() > 0 && due < rule.getMinAmount()) {
+            auditService.record("SETTLEMENT_THRESHOLD_DEFER", "settlement_rule", rule.getId(),
+                    Map.of("subjectType", subjectType, "due", due, "minAmount", rule.getMinAmount(),
+                            "note", "应结未达门槛，顺延下一期"));
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "应结金额 " + due + " 分未达门槛 " + rule.getMinAmount() + " 分，顺延下一期");
+        }
+        if (due <= 0) {
+            auditService.record("SETTLEMENT_EMPTY_SKIP", "settlement_rule",
+                    rule == null ? subjectType : rule.getId(),
+                    Map.of("subjectType", subjectType, "periodStart", start.toString(), "periodEnd", end.toString()));
+            throw new BizException(ErrorCode.BAD_REQUEST, "该期间无应结分账数据，未生成空批次");
+        }
+        long fee = storeOrderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+                        .ge(StoreOrder::getCreatedAt, start.atStartOfDay())
+                        .le(StoreOrder::getCreatedAt, end.plusDays(1).atStartOfDay()))
+                .stream().mapToLong(o -> o.getFeeAmount() == null ? 0L : o.getFeeAmount()).sum();
 
         SettlementBatch b = new SettlementBatch();
         b.setId(newId("SB"));
@@ -315,10 +348,23 @@ public class AdminSettlementService {
         b.setPeriodStart(start);
         b.setPeriodEnd(end);
         b.setStatus("PENDING");
-        b.setTotalAmount(0L);
-        b.setTotalFee(0L);
+        b.setTotalAmount(due);
+        b.setTotalFee(fee);
         b.setCreatedAt(LocalDateTime.now());
         batchMapper.insert(b);
+        for (Map.Entry<String, Long> entry : dueByAccount.entrySet()) {
+            SettlementItem item = new SettlementItem();
+            item.setId(newId("SI"));
+            item.setBatchId(b.getId());
+            item.setAccountId(entry.getKey());
+            item.setStoreId(storeByAccount.get(entry.getKey()));
+            item.setDueAmount(entry.getValue());
+            item.setFeeAmount(0L);
+            item.setSplitAmount(entry.getValue());
+            item.setStatus("PENDING");
+            item.setCreatedAt(LocalDateTime.now());
+            itemMapper.insert(item);
+        }
         // 规则快照写审计：历史批次不回改（规则修改不影响已生成批次）
         auditService.record("SETTLEMENT_BATCH_CREATE", "settlement_batch", b.getId(),
                 Map.of("batchNo", batchNo, "subject", subject.subjectName(),
@@ -344,11 +390,16 @@ public class AdminSettlementService {
      *  批次落到空租户、后台看不到，也会绕过 (tenant_id,batch_no) 唯一键产生重复批次。 */
     @Scheduled(fixedDelayString = "${settlement.batch-interval-ms:300000}")
     public void scheduledBatch() {
-        List<SysTenant> tenants = tenantMapper.selectList(
-                new LambdaQueryWrapper<SysTenant>().eq(SysTenant::getStatus, 1));
+        Set<String> tenantIds = new LinkedHashSet<>();
+        try {
+            tenantMapper.selectList(new LambdaQueryWrapper<SysTenant>().eq(SysTenant::getStatus, 1))
+                    .forEach(t -> tenantIds.add(t.getId()));
+        } catch (Exception ignored) { /* 兼容 sys_tenant 未初始化 */ }
+        accountMapper.selectList(null).stream()
+                .map(Account::getTenantId).filter(id -> id != null && !id.isBlank()).forEach(tenantIds::add);
         LocalDate yesterday = LocalDate.now().minusDays(1);
-        for (SysTenant tenant : tenants) {
-            runAsSystemTenant(tenant.getId(), () -> {
+        for (String tenantId : tenantIds) {
+            runAsSystemTenant(tenantId, () -> {
                 try {
                     generateBatch(new BatchCreateReq("CHAIN_STORE", yesterday.toString(), yesterday.toString(), null));
                     generateBatch(new BatchCreateReq("SUB_MERCHANT", yesterday.toString(), yesterday.toString(), null));

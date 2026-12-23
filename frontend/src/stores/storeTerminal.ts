@@ -23,7 +23,7 @@ import type {
 } from '@/types/store'
 
 function errMsg(e: unknown, fallback = '操作失败，请稍后重试'): string {
-  if (e instanceof ApiError) return e.message
+  if (e instanceof ApiError) return e.traceId ? `${e.message}（traceId: ${e.traceId}）` : e.message
   if (e instanceof Error && e.message) return e.message
   return fallback
 }

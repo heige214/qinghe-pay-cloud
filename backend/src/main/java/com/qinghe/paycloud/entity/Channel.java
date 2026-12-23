@@ -29,4 +29,14 @@ public class Channel {
     private Integer isDefault;
     @TableField("created_at")
     private LocalDateTime createdAt;
+    @TableField("secret_ref")
+    private String secretRef;
+    @TableField("key_expires_at")
+    private LocalDateTime keyExpiresAt;
+    @TableField("latency_threshold_ms")
+    private Integer latencyThresholdMs;
+    @TableField("alert_status")
+    private String alertStatus;
+    @TableField("updated_at")
+    private LocalDateTime updatedAt;
 }

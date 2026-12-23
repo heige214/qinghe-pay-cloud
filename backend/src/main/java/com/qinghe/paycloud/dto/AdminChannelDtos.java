@@ -51,4 +51,24 @@ public final class AdminChannelDtos {
     /** 渠道日志查询参数 */
     public record ChannelLogQuery(String channelId, String level, Integer page, Integer pageSize) {
     }
+
+    /** 新增/编辑渠道请求；feeRate 为万分比整数，merchantNo 与费率变更需 channel:fee:edit */
+    public record ChannelWriteReq(
+            String code, String name, String merchantNo, List<String> supportedMethods,
+            Integer feeRate, String status, Boolean isDefault
+    ) {}
+
+    /** 新增/编辑路由规则请求 */
+    public record RouteRuleWriteReq(
+            String name, String triggerCondition, String channelId, Integer priority, Integer status
+    ) {}
+
+    /** 管理端路由预览请求 */
+    public record RoutePreviewReq(Long amountFen, String payMethod, String terminal) {}
+
+    /** 管理端路由预览结果 */
+    public record RoutePreviewVo(
+            String ruleId, String ruleName, String primaryChannelId,
+            List<String> sequence, String condition
+    ) {}
 }

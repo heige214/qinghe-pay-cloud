@@ -3,6 +3,7 @@ package com.qinghe.paycloud.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.TimeUtil;
+import com.qinghe.paycloud.common.TraceContext;
 import com.qinghe.paycloud.config.AlipayProperties;
 import com.qinghe.paycloud.entity.ChannelLog;
 import com.qinghe.paycloud.entity.OrderEvent;
@@ -120,18 +121,20 @@ public class AlipayPayService {
         StoreOrder locked = orderMapper.selectForUpdate(orderId);
         if (locked == null) return false;
         if ("SUCCESS".equals(locked.getStatus())) {
-            channelLog("INFO", "ALIPAY_DUPLICATE_" + source, "order_no=" + brief(locked.getOrderNo()));
+            channelLog(locked.getTenantId(), locked.getChannelId(), "INFO",
+                    "ALIPAY_DUPLICATE_" + source, "order_no=" + brief(locked.getOrderNo()));
             return false;
         }
         if (!"PENDING".equals(locked.getStatus())) {
-            channelLog("WARN", "ALIPAY_STATUS_CONFLICT",
+            channelLog(locked.getTenantId(), locked.getChannelId(), "WARN", "ALIPAY_STATUS_CONFLICT",
                     "order_no=" + brief(locked.getOrderNo()) + " status=" + locked.getStatus());
             return false;
         }
         if (totalAmount != null) {
             try {
                 if (new BigDecimal(totalAmount).compareTo(BigDecimal.valueOf(locked.getAmount(), 2)) != 0) {
-                    channelLog("WARN", "ALIPAY_AMOUNT_MISMATCH", "order_no=" + brief(locked.getOrderNo()));
+                    channelLog(locked.getTenantId(), locked.getChannelId(), "WARN",
+                            "ALIPAY_AMOUNT_MISMATCH", "order_no=" + brief(locked.getOrderNo()));
                     return false;
                 }
             } catch (Exception e) {
@@ -141,7 +144,10 @@ public class AlipayPayService {
         LocalDateTime now = LocalDateTime.now();
         locked.setStatus("SUCCESS");
         locked.setTradeNo(tradeNo);
-        locked.setChannelId(props.getChannelId());
+        // 以预下单 ROUTE_DECISION 落库的渠道为准，仅旧单缺失时回退默认配置，避免覆盖路由快照
+        if (locked.getChannelId() == null || locked.getChannelId().isBlank()) {
+            locked.setChannelId(props.getChannelId());
+        }
         orderMapper.updateById(locked);
 
         paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
@@ -150,7 +156,9 @@ public class AlipayPayService {
                     if ("PENDING".equals(p.getStatus())) {
                         p.setStatus("SUCCESS");
                         p.setPaidAt(now);
-                        p.setChannelId(props.getChannelId());
+                        if (p.getChannelId() == null || p.getChannelId().isBlank()) {
+                            p.setChannelId(locked.getChannelId());
+                        }
                         paymentMapper.updateById(p);
                     }
                 });
@@ -165,9 +173,10 @@ public class AlipayPayService {
         event.setCreatedAt(now);
         orderEventMapper.insert(event);
 
-        channelLog("INFO", "ALIPAY_PAID_" + source,
+        channelLog(locked.getTenantId(), locked.getChannelId(), "INFO", "ALIPAY_PAID_" + source,
                 "order_no=" + brief(locked.getOrderNo()) + " trade_no=" + brief(tradeNo)
-                        + " notify_id=" + brief(notifyId) + " amount_fen=" + locked.getAmount());
+                        + " notify_id=" + brief(notifyId) + " amount_fen=" + locked.getAmount()
+                        + " traceId=" + TraceContext.current());
         return true;
     }
 
@@ -175,7 +184,7 @@ public class AlipayPayService {
     @Scheduled(fixedDelayString = "${alipay.query-interval-ms:60000}")
     public void compensatePendingOrders() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime threshold = now.minusSeconds(props.getQrExpireSeconds() + 60L);
+        LocalDateTime threshold = now.minusSeconds(props.getQrExpireSeconds() + 10L);
         List<StoreOrder> pending = orderMapper.selectPendingAlipayGlobal(threshold);
         for (StoreOrder order : pending) {
             String tenantId = order.getTenantId();
@@ -187,7 +196,8 @@ public class AlipayPayService {
                         if (result.totalAmount() != null && !result.totalAmount().isBlank()) {
                             if (new BigDecimal(result.totalAmount())
                                     .compareTo(BigDecimal.valueOf(order.getAmount(), 2)) != 0) {
-                                channelLog("WARN", "ALIPAY_QUERY_AMOUNT_MISMATCH", "order_no=" + brief(order.getOrderNo()));
+                                channelLog(order.getTenantId(), order.getChannelId(), "WARN",
+                                        "ALIPAY_QUERY_AMOUNT_MISMATCH", "order_no=" + brief(order.getOrderNo()));
                                 return;
                             }
                         }
@@ -196,8 +206,8 @@ public class AlipayPayService {
                         if (ok) triggerSplit(order.getId(), order.getAmount());
                         return;
                     }
-                    // 超过 10 分钟仍 PENDING 且支付宝侧未支付：主动关单
-                    if (order.getCreatedAt() != null && order.getCreatedAt().isBefore(now.minusMinutes(10))) {
+                    // 超过 3 分钟仍 PENDING 且支付宝侧未支付：主动关单，避免长时悬挂
+                    if (order.getCreatedAt() != null && order.getCreatedAt().isBefore(now.minusMinutes(3))) {
                         closeOrder(order.getId());
                     }
                 } catch (Exception e) {
@@ -223,11 +233,13 @@ public class AlipayPayService {
         if ("CLOSED".equals(order.getStatus()) || "SUCCESS".equals(order.getStatus())) return true;
         if (!"PENDING".equals(order.getStatus())) return false;
         if (!gateway.closeTrade(order.getOrderNo())) {
-            channelLog("WARN", "ALIPAY_CLOSE_FAIL", "order_no=" + brief(order.getOrderNo()));
+            channelLog(order.getTenantId(), order.getChannelId(), "WARN",
+                    "ALIPAY_CLOSE_FAIL", "order_no=" + brief(order.getOrderNo()));
             return false;
         }
         boolean ok = selfProvider.getObject().markClosed(orderId);
-        channelLog("INFO", "ALIPAY_CLOSED", "order_no=" + brief(order.getOrderNo()));
+        channelLog(order.getTenantId(), order.getChannelId(), "INFO",
+                "ALIPAY_CLOSED", "order_no=" + brief(order.getOrderNo()));
         return ok;
     }
 
@@ -271,12 +283,24 @@ public class AlipayPayService {
     }
 
     private void channelLog(String level, String event, String detail) {
+        var ctx = AuthContext.get();
+        channelLog(ctx == null ? null : ctx.getTenantId(), null, level, event, detail);
+    }
+
+    /** 优先使用订单上的租户与渠道；无租户时显式告警，不再静默跳过 */
+    private void channelLog(String tenantId, String channelId, String level, String event, String detail) {
         try {
+            if (tenantId == null || tenantId.isBlank()) {
+                log.warn("渠道日志无法落库：缺少租户来源 event={} traceId={}", event, TraceContext.current());
+                return;
+            }
             ChannelLog cl = new ChannelLog();
             cl.setId(TimeUtil.newId("cl"));
-            cl.setTenantId(AuthContext.get() == null ? "T001" : AuthContext.get().getTenantId());
-            cl.setChannelId(props.getChannelId());
+            cl.setTenantId(tenantId);
+            cl.setChannelId(channelId == null || channelId.isBlank() ? props.getChannelId() : channelId);
             cl.setLevel(level);
+            cl.setEventType(event);
+            cl.setTraceId(TraceContext.current());
             String content = event + " " + (detail == null ? "" : detail);
             cl.setContent(content.length() > 500 ? content.substring(0, 500) : content);
             cl.setCreatedAt(LocalDateTime.now());

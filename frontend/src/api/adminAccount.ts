@@ -98,6 +98,8 @@ export interface OverviewVo {
   subAccountCount: number
   todaySplitAmount: number
   pendingCount: number
+  retryingCount: number
+  manualReviewCount: number
 }
 
 export interface PageVo<T> {

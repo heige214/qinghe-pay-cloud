@@ -28,6 +28,10 @@ public class StoreOrder {
     private Long subtotal;
     @TableField("discount_amount")
     private Long discount;
+    @TableField("receivable_amount")
+    private Long receivableAmount;
+    @TableField("fee_amount")
+    private Long feeAmount;
     @TableField("paid_amount")
     private Long amount;
     @TableField("pay_method")

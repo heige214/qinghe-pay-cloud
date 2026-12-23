@@ -10,6 +10,7 @@
         </div>
       </div>
       <div class="head-actions">
+        <button v-if="canCompensate" type="button" class="btn ghost" @click="openExecuteDialog">按订单执行分账</button>
         <button v-if="canAccountEdit" type="button" class="btn ghost" @click="openAccountDialog">新增账户</button>
         <button v-if="canRuleEdit" type="button" class="btn primary" @click="newRule">新建分账规则</button>
       </div>
@@ -40,11 +41,11 @@
           <span class="kpi-sub">SUCCESS · 今日</span>
         </div>
         <div class="kpi paper-card">
-          <span class="kpi-label">待补偿</span>
+          <span class="kpi-label">异常待处理</span>
           <strong class="kpi-value" :class="{ 'tone-danger': (overview?.pendingCount ?? 0) > 0 }">
             {{ overview?.pendingCount ?? 0 }}
           </strong>
-          <span class="kpi-sub">FAILED 笔数</span>
+          <span class="kpi-sub">重试中 {{ overview?.retryingCount ?? 0 }} · 待人工 {{ overview?.manualReviewCount ?? 0 }}</span>
         </div>
       </section>
 
@@ -166,6 +167,9 @@
                     <button type="button" class="link-btn danger" @click="doRetry(r)">重试</button>
                     <button type="button" class="link-btn danger" @click="doCompensate(r)">补偿</button>
                   </template>
+                  <template v-else-if="r.status === 'EXCEPTION_QUEUE'">
+                    <button type="button" class="link-btn danger" @click="doCompensate(r)">人工补偿</button>
+                  </template>
                   <span v-else class="muted">—</span>
                 </td>
               </tr>
@@ -174,6 +178,18 @@
         </section>
       </div>
     </template>
+
+    <!-- 按订单手动执行分账（自动触发故障时的兜底入口） -->
+    <el-dialog v-model="executeDialog" title="按订单执行分账" width="440px">
+      <el-form label-width="100px">
+        <el-form-item label="订单 ID"><el-input v-model="executeForm.orderId" placeholder="如：omx..." /></el-form-item>
+        <el-form-item label="分账金额(分)"><el-input v-model.number="executeForm.amount" type="number" min="0" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <button type="button" class="btn ghost" @click="executeDialog = false">取消</button>
+        <button type="button" class="btn primary" @click="submitExecute">执行分账</button>
+      </template>
+    </el-dialog>
 
     <!-- 新增账户弹窗 -->
     <el-dialog v-model="accountDialog" title="新增账户" width="440px">
@@ -205,7 +221,7 @@ import { can } from '@/api/auth'
 import { ElMessage } from 'element-plus'
 import {
   accountOverview, accountTree, listRules, listRecords, listAccounts, previewSplit,
-  getRule, createRule, updateRule, createAccount, retryRecord, compensateRecord,
+  getRule, createRule, updateRule, createAccount, retryRecord, compensateRecord, executeSplit,
   yuan, ratioPercent,
   type AccountNodeVo, type AccountVo, type RuleVo, type RecordVo, type OverviewVo, type ReceiverReq, type PreviewVo
 } from '@/api/adminAccount'
@@ -284,6 +300,8 @@ const accountTypes = [
 
 const accountDialog = ref(false)
 const accountForm = reactive({ name: '', type: 'PROFIT', parentId: '', ownerId: '' })
+const executeDialog = ref(false)
+const executeForm = reactive({ orderId: '', amount: 0 })
 
 const displayRecords = computed(() => showAllRecords.value ? records.value : records.value.slice(0, 8))
 
@@ -382,10 +400,17 @@ function typeLabel(t: string): string {
   return accountTypes.find(x => x.value === t)?.label ?? t
 }
 function statusLabel(s: string): string {
-  return ({ SUCCESS: '已分账', PENDING: '处理中', FAILED: '失败·待补偿' } as Record<string, string>)[s] ?? s
+  return ({
+    SUCCESS: '已分账', PENDING: '处理中', PENDING_SPLIT: '待分账',
+    FAILED: '失败·待补偿', EXCEPTION_QUEUE: '待人工处理',
+    REVERSED: '已冲销', MANUAL_REVIEW: '待人工处理', SPLIT_FAILED: '分账失败',
+  } as Record<string, string>)[s] ?? s
 }
 function statusClass(s: string): string {
-  return ({ SUCCESS: 'ok', PENDING: 'warn', FAILED: 'bad' } as Record<string, string>)[s] ?? ''
+  return ({
+    SUCCESS: 'ok', PENDING: 'warn', PENDING_SPLIT: 'warn',
+    FAILED: 'bad', EXCEPTION_QUEUE: 'bad', SPLIT_FAILED: 'bad',
+  } as Record<string, string>)[s] ?? ''
 }
 function newRule() {
   selectedRuleId.value = ''
@@ -412,6 +437,24 @@ async function submitAccount() {
     flatAccounts.value = (await listAccounts({ page: 1, pageSize: 200 })).list
   } catch (e: any) {
     ElMessage.error(e?.message ?? '创建失败')
+  }
+}
+function openExecuteDialog() {
+  executeForm.orderId = ''
+  executeForm.amount = 0
+  executeDialog.value = true
+}
+async function submitExecute() {
+  if (!executeForm.orderId.trim()) { ElMessage.warning('请填写订单 ID'); return }
+  if (executeForm.amount <= 0) { ElMessage.warning('分账金额必须大于 0'); return }
+  try {
+    await executeSplit({ orderId: executeForm.orderId.trim(), amount: Number(executeForm.amount) })
+    ElMessage.success('分账执行完成')
+    executeDialog.value = false
+    records.value = (await listRecords({ page: 1, pageSize: 50 })).list
+    overview.value = await accountOverview()
+  } catch (e: any) {
+    ElMessage.error(e?.message ?? '执行分账失败')
   }
 }
 async function doRetry(r: RecordVo) {

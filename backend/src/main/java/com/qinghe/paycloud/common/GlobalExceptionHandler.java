@@ -42,7 +42,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public Result<Void> handleOther(Exception e) {
-        log.error("未处理异常", e);
+        log.error("未处理异常 traceId={}", TraceContext.current(), e);
         return Result.error(ErrorCode.SERVER_ERROR, "系统繁忙，请稍后重试");
     }
 }
