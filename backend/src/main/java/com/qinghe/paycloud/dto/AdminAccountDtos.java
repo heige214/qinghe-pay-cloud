@@ -15,13 +15,14 @@ public final class AdminAccountDtos {
     /** 收益方入参（前端滑块编排后传全量三方 ratio，后端只校验合计=10000，不做补齐） */
     public record ReceiverReq(String receiverType, String accountId, Integer ratio, String name) {}
 
-    /** 创建/更新规则请求 */
+    /** 创建/更新规则请求（F15：bizType=ALL或pay_method，subjectScope=ALL/TENANT:id/STORE:id） */
     public record SplitRuleCreateReq(String name, List<ReceiverReq> receivers,
-                                     String status, String effectiveAt) {}
+                                     String status, String effectiveAt,
+                                     String bizType, String subjectScope) {}
 
     /** 规则列表项 */
     public record RuleVo(String id, String name, String status, String effectiveAt,
-                         boolean enabled, int itemCount) {}
+                         boolean enabled, int itemCount, String bizType, String subjectScope) {}
 
     /** 规则明细项 */
     public record RuleItemVo(String id, String receiverType, String ratio,
@@ -29,7 +30,8 @@ public final class AdminAccountDtos {
 
     /** 规则详情（含 items） */
     public record RuleDetailVo(String id, String name, String status, String effectiveAt,
-                               String createdBy, String createdAt, List<RuleItemVo> items) {}
+                               String createdBy, String createdAt, List<RuleItemVo> items,
+                               String bizType, String subjectScope) {}
 
     /** 试算入参（x-no-side-effect，不落库） */
     public record PreviewReq(Long amount, List<ReceiverReq> receivers) {}

@@ -54,6 +54,10 @@ export const storeApi = {
   orderStatus: (id: string) => http<StoreOrder>(`/orders/${id}/status`),
   closeAlipayQrOrder: (id: string) =>
     http<boolean>(`/orders/${id}/alipay-close`, { method: 'POST', body: {} }),
+  reconcileCloseAlipayQrOrder: (id: string) =>
+    http<{ closed: boolean; paid: boolean; status: string; message: string }>(
+      `/orders/${id}/alipay-close-reconcile`, { method: 'POST', body: {} },
+    ),
   refundOrder: (id: string) => http<StoreOrder>(`/orders/${id}/refund`, { method: 'POST', body: {} }),
 
   members: () => http<StoreMember[]>('/members'),

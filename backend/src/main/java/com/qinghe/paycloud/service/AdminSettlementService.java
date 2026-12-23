@@ -560,7 +560,8 @@ public class AdminSettlementService {
         d.setRemark(req.remark());
         diffMapper.updateById(d);
         auditService.record("RECONCILE_DIFF_HANDLE", "reconciliation_diff", d.getId(),
-                Map.of("orderNo", d.getOrderNo(), "diffType", d.getDiffType(), "remark", d.getRemark()));
+                Map.of("orderNo", d.getOrderNo(), "diffType", d.getDiffType(),
+                        "remark", d.getRemark() == null ? "" : d.getRemark()));
         return toDiffVo(d, channelNames());
     }
 

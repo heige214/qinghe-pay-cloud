@@ -11,7 +11,19 @@
           </button>
         </p>
       </div>
-      <el-button v-if="canConfig" type="primary" class="head-btn" @click="openChannelDialog()">新增渠道</el-button>
+      <div class="head-actions">
+        <el-button v-if="canView" :loading="selfChecking" class="head-btn" @click="runSelfCheck">支付宝网关自检</el-button>
+        <el-button v-if="canConfig" type="primary" class="head-btn" @click="openChannelDialog()">新增渠道</el-button>
+      </div>
+    </div>
+
+    <div v-if="selfCheckResult" class="self-check-bar paper-card" :class="{ ok: selfCheckResult.signatureVerified }">
+      <strong>支付宝网关自检</strong>
+      <span>配置 {{ selfCheckResult.configReady ? '就绪' : '缺失' }} · 连通 {{ selfCheckResult.gatewayReachable ? '正常' : '异常' }}
+        · 验签 {{ selfCheckResult.signatureVerified ? '通过' : '失败' }} · {{ selfCheckResult.responseMs }}ms
+        · APPID {{ selfCheckResult.appIdMasked }} · {{ selfCheckResult.gatewayHost }}</span>
+      <span class="sc-msg">{{ selfCheckResult.message }}</span>
+      <span v-if="selfCheckResult.traceId" class="sc-trace">traceId: {{ selfCheckResult.traceId }}</span>
     </div>
 
     <!-- 四格指标（真实埋点） -->
@@ -315,11 +327,13 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { errorMessage } from '@/composables/useMessage'
 import { can } from '@/api/auth'
 import {
   listChannels, getChannelDetail, listRouteRules, listChannelLogs, getChannelMetrics,
   createChannel, updateChannel, setChannelStatus, setDefaultChannel,
-  createRouteRule, updateRouteRule, setRouteRuleStatus, feePercent, SUPPORTED_METHODS,
+  createRouteRule, updateRouteRule, setRouteRuleStatus, feePercent, SUPPORTED_METHODS, alipaySelfCheck,
+  type AlipaySelfCheckVo,
   type ChannelVo, type ChannelDetailVo, type RouteRuleVo, type ChannelLogVo,
   type ChannelOverviewVo, type ChannelMetricVo, type ChannelQuery, type ChannelLogQuery,
 } from '@/api/adminChannel'
@@ -397,7 +411,21 @@ const Sparkline = defineComponent({
   },
 })
 
+const canView = computed(() => can('channel:view'))
 const canConfig = computed(() => can('channel:route:edit'))
+const selfChecking = ref(false)
+const selfCheckResult = ref<AlipaySelfCheckVo | null>(null)
+async function runSelfCheck() {
+  selfChecking.value = true
+  try {
+    selfCheckResult.value = await alipaySelfCheck()
+    ElMessage.success(selfCheckResult.value.signatureVerified ? '支付宝网关自检通过' : '支付宝网关自检未通过，请查看结果')
+  } catch (e: any) {
+    errorMessage(e, '自检失败')
+  } finally {
+    selfChecking.value = false
+  }
+}
 const canFee = computed(() => can('channel:fee:edit'))
 const canRouteView = computed(() => can('channel:route:view'))
 const canLogView = computed(() => can('channel:log:view'))
@@ -525,7 +553,7 @@ async function saveChannel() {
     channelDialogVisible.value = false
     await reloadAll()
   } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败')
+    errorMessage(e, '保存失败')
   } finally {
     savingChannel.value = false
   }
@@ -544,7 +572,7 @@ async function onChannelCommand(cmd: string, row: ChannelVo) {
     }
     await reloadAll()
   } catch (e: any) {
-    ElMessage.error(e?.message || '操作失败')
+    errorMessage(e, '操作失败')
   }
 }
 
@@ -592,7 +620,7 @@ async function saveRoute() {
     routeDialogVisible.value = false
     await loadRoutes()
   } catch (e: any) {
-    ElMessage.error(e?.message || '保存失败')
+    errorMessage(e, '保存失败')
   } finally {
     savingRoute.value = false
   }
@@ -603,7 +631,7 @@ async function onRouteStatus(r: RouteRuleVo) {
     await loadRoutes()
     ElMessage.success('策略状态已更新')
   } catch (e: any) {
-    ElMessage.error(e?.message || '操作失败')
+    errorMessage(e, '操作失败')
   }
 }
 
@@ -684,6 +712,12 @@ h2 { font-family: var(--font-serif); font-size: 22px; font-weight: 500; margin: 
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .page-head p { margin: 0; font-size: 12px; color: var(--ink-soft); }
 .head-btn { flex: 0 0 auto; }
+.head-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.self-check-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
+  margin-bottom: 14px; font-size: 12px; border-left: 3px solid var(--cinnabar); }
+.self-check-bar.ok { border-left-color: var(--success); }
+.self-check-bar .sc-msg { color: var(--ink-soft); }
+.self-check-bar .sc-trace { margin-left: auto; font-family: monospace; color: var(--ink-soft); }
 
 .metric-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
 .metric { border: none; border-right: 1px solid var(--line); border-radius: 0; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; }
@@ -732,7 +766,9 @@ h2 { font-family: var(--font-serif); font-size: 22px; font-weight: 500; margin: 
 .empty-state p { margin: 0 0 6px; font-size: 14px; }
 .empty-state small { color: var(--ink-faint); font-size: 11px; }
 
-.bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+/* minmax(0,1fr) + min-width:0：防止长日志 nowrap 文本撑开右栏、把左栏挤成竖排 */
+.bottom-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.bottom-grid > .panel { min-width: 0; }
 .panel { padding: 14px 16px; }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
 .panel-head h3 { font-family: var(--font-serif); font-size: 15px; font-weight: 500; margin: 0 0 3px; }
@@ -745,7 +781,7 @@ h2 { font-family: var(--font-serif); font-size: 22px; font-weight: 500; margin: 
 .route-key { min-width: 40px; color: var(--ink-faint); font-size: 11px; }
 .route-line small { color: var(--ink-faint); }
 .route-actions { margin-top: 4px; text-align: right; }
-.log-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.log-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--line); min-width: 0; }
 .log-badge { font-size: 10px; padding: 2px 6px; border-radius: 3px; background: var(--paper-deep); border: 1px solid var(--line); white-space: nowrap; color: var(--ink-soft); }
 .log-body { flex: 1; min-width: 0; }
 .log-content { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -762,7 +798,7 @@ h4 { font-family: var(--font-serif); font-size: 14px; font-weight: 500; margin: 
 .hint, .form-hint { font-size: 11px; color: var(--ink-faint); line-height: 1.5; }
 .form-hint.inline { margin-left: 10px; }
 
-@media (max-width: 1100px) { .bottom-grid { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .bottom-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) {
   .metric-row { grid-template-columns: repeat(2, 1fr); }
   .metric:nth-child(2) { border-right: none; }

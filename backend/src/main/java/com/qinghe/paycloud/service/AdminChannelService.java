@@ -173,7 +173,8 @@ public class AdminChannelService {
         if (c.getIsDefault() == 1) clearDefault();
         channelMapper.insert(c);
         auditService.record("CHANNEL_CREATE", "CHANNEL", c.getId(),
-                Map.of("code", c.getCode(), "name", c.getName(), "feeRate", c.getFeeRate(),
+                detail("code", c.getCode(), "name", c.getName(), "feeRate", c.getFeeRate(),
+                        "merchantNo", maskMerchantNo(c.getMerchantNo()),
                         "status", c.getStatus(), "isDefault", c.getIsDefault()));
         ChannelVo vo = toVo(c);
         remember(current.getTenantId(), idemKey, vo);
@@ -196,23 +197,25 @@ public class AdminChannelService {
         }
         String newMerchant = blankToNull(req.merchantNo());
         int newFee = req.feeRate() == null ? 0 : req.feeRate();
-        if (!Objects.equals(c.getFeeRate(), newFee) || !Objects.equals(c.getMerchantNo(), newMerchant)) {
+        // 留空表示不修改商户号：不得把内存实体置 null，否则回显与审计快照与库内真实值不一致
+        boolean merchantChanged = newMerchant != null && !Objects.equals(c.getMerchantNo(), newMerchant);
+        if (!Objects.equals(c.getFeeRate(), newFee) || merchantChanged) {
             requireFeePermission();
         }
-        Map<String, Object> before = Map.of("merchantNo", maskMerchantNo(c.getMerchantNo()),
+        Map<String, Object> before = detail("merchantNo", maskMerchantNo(c.getMerchantNo()),
                 "feeRate", c.getFeeRate(), "status", c.getStatus(),
                 "supportedMethods", c.getSupportedMethods(), "isDefault", c.getIsDefault());
         c.setName(req.name().trim());
-        c.setMerchantNo(newMerchant);
+        if (newMerchant != null) c.setMerchantNo(newMerchant);
         c.setFeeRate(newFee);
         c.setSupportedMethods(normalizeMethods(req.supportedMethods()));
         c.setStatus(req.status() == null ? c.getStatus() : req.status().trim().toUpperCase());
         if (Boolean.TRUE.equals(req.isDefault())) clearDefault();
         c.setIsDefault(Boolean.TRUE.equals(req.isDefault()) ? 1 : 0);
         channelMapper.updateById(c);
-        auditService.record("CHANNEL_UPDATE", "CHANNEL", id, Map.of(
+        auditService.record("CHANNEL_UPDATE", "CHANNEL", id, detail(
                 "before", before,
-                "after", Map.of("merchantNo", maskMerchantNo(c.getMerchantNo()),
+                "after", detail("merchantNo", maskMerchantNo(c.getMerchantNo()),
                         "feeRate", c.getFeeRate(), "status", c.getStatus(),
                         "supportedMethods", c.getSupportedMethods(), "isDefault", c.getIsDefault())));
         ChannelVo vo = toVo(c);
@@ -296,7 +299,7 @@ public class AdminChannelService {
         r.setStatus(req.status() == null ? 1 : req.status());
         if (id == null || id.isBlank()) routeMapper.insert(r); else routeMapper.updateById(r);
         auditService.record(action, "ROUTE_RULE", r.getId(),
-                Map.of("name", r.getName(), "when", r.getTriggerCondition() == null ? "" : r.getTriggerCondition(),
+                detail("name", r.getName(), "when", r.getTriggerCondition() == null ? "" : r.getTriggerCondition(),
                         "channelId", r.getChannelId(), "priority", r.getPriority(), "status", r.getStatus()));
         RouteRuleVo vo = toRouteVo(r, channelNames().get(r.getChannelId()));
         remember(current.getTenantId(), idemKey, vo);
@@ -430,6 +433,15 @@ public class AdminChannelService {
     }
 
     /** 商户号脱敏：任何非空值均隐藏中间部分；长度 ≤8 保留首尾各 1 位，不原样返回。 */
+    /** 审计明细构造：Map.of 不接受 null，商户号/条件等可空字段统一用可空 Map 承载，避免 NPE 伪装成 50000。 */
+    private static Map<String, Object> detail(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            m.put(String.valueOf(kv[i]), kv[i + 1]);
+        }
+        return m;
+    }
+
     private static String maskMerchantNo(String no) {
         if (no == null || no.isEmpty()) return no;
         if (no.length() <= 1) return "*";

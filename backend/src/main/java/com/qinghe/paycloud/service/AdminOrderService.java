@@ -363,7 +363,7 @@ public class AdminOrderService {
         }
 
         auditService.record("refund:initiate", "order", o.getId(),
-                Map.of("refundId", r.getId(), "amount", amount, "reason", reason,
+                Map.of("refundId", r.getId(), "amount", amount, "reason", reason == null ? "" : reason,
                         "operatorId", current.getId(), "afterStatus", finalOrderStatus));
         return new RefundResultVo(r.getId(), amount, r.getStatus(),
                 full ? "全额退款成功" : "部分退款成功，剩余可退 " + (paid - alreadyRefunded - amount) + " 分");

@@ -196,6 +196,55 @@ public class AlipaySandboxGateway implements AlipayGateway {
         return verify(content, sign);
     }
 
+    /** F04 网关连通性自检结果：仅返回配置状态与脱敏摘要，绝不回显私钥/公钥原文 */
+    public record SelfCheckVo(boolean configReady, boolean gatewayReachable, boolean signatureVerified,
+                              long responseMs, String appIdMasked, String gatewayHost,
+                              String message, String traceId) {}
+
+    /**
+     * F04 不回显私钥的网关自检：以不存在的测试单号发起真实 RSA2 签名 alipay.trade.query，
+     * 无资金副作用、不计入渠道业务指标；响应验签通过即证明密钥/签名/网络/验签链路可用。
+     */
+    public SelfCheckVo selfCheck() {
+        String traceId = TraceContext.current();
+        String appId = props.getAppId() == null ? "" : props.getAppId();
+        String appIdMasked = appId.length() > 8
+                ? appId.substring(0, 4) + "****" + appId.substring(appId.length() - 4) : "****";
+        String gatewayHost;
+        try {
+            gatewayHost = URI.create(props.getGateway()).getHost();
+        } catch (Exception e) {
+            gatewayHost = "INVALID_GATEWAY";
+        }
+        boolean configReady = privateKey != null && alipayPublicKey != null && !appId.isBlank();
+        if (!configReady) {
+            return new SelfCheckVo(false, false, false, 0, appIdMasked, gatewayHost,
+                    "支付宝密钥或 APPID 未配置完整，请检查环境变量 ALIPAY_PRIVATE_KEY", traceId);
+        }
+        requireTenant();
+        Map<String, String> biz = new LinkedHashMap<>();
+        biz.put("out_trade_no", "QHSELFCHECK" + System.currentTimeMillis());
+        long started = System.nanoTime();
+        try {
+            doExecute("alipay.trade.query", biz);
+            long ms = Math.max(0, (System.nanoTime() - started) / 1_000_000);
+            return new SelfCheckVo(true, true, true, ms, appIdMasked, gatewayHost,
+                    "网关连通、RSA2 签名与响应验签正常（不存在的自检单号，无资金动作）", traceId);
+        } catch (AliBizException e) {
+            // doExecute 验签通过后才解析业务码；ACQ.TRADE_NOT_EXIST 正是自检预期结果
+            long ms = Math.max(0, (System.nanoTime() - started) / 1_000_000);
+            boolean expected = "ACQ.TRADE_NOT_EXIST".equals(e.subCode());
+            return new SelfCheckVo(true, true, expected, ms, appIdMasked, gatewayHost,
+                    expected ? "网关连通、RSA2 签名与响应验签正常（自检单号不存在，无资金动作）"
+                            : "网关响应验签通过，但业务返回 " + e.subCode(), traceId);
+        } catch (BizException e) {
+            long ms = Math.max(0, (System.nanoTime() - started) / 1_000_000);
+            boolean verifyFailed = e.getMessage() != null && e.getMessage().contains("验签");
+            return new SelfCheckVo(true, !verifyFailed, false, ms, appIdMasked, gatewayHost,
+                    "网关自检失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()), traceId);
+        }
+    }
+
     /** 发起网关请求，并对同步响应按原始 JSON 子串验签；统一记录真实耗时与成败用于渠道监控 */
     private JsonNode execute(String method, Map<String, String> biz) {
         String tenantId = requireTenant();

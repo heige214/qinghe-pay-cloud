@@ -24,4 +24,10 @@ public class SplitRule {
     private String createdBy;
     @TableField("created_at")
     private LocalDateTime createdAt;
+    /** 适用业务类型：ALL 或 orders.pay_method（F15） */
+    @TableField("biz_type")
+    private String bizType;
+    /** 适用主体范围：ALL / TENANT:<tenantId> / STORE:<storeId>（F15） */
+    @TableField("subject_scope")
+    private String subjectScope;
 }

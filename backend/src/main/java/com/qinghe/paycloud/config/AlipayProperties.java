@@ -25,8 +25,10 @@ public class AlipayProperties {
     private String notifyUrl;
     private String signType = "RSA2";
     private String charset = "UTF-8";
-    /** 主动查单补偿间隔（毫秒） */
-    private long queryIntervalMs = 60000;
+    /** 主动查单补偿间隔（毫秒，默认 15s，F16 缩短首次查单延迟） */
+    private long queryIntervalMs = 15000;
+    /** 首次查单最小等待秒数（F16，避免过长 130s 悬挂） */
+    private long queryFirstDelaySeconds = 20;
     /** 支付二维码有效时长（秒），仅用于前端提示 */
     private long qrExpireSeconds = 120;
     /** 关联渠道 ID（channels 表） */
@@ -50,6 +52,8 @@ public class AlipayProperties {
     public void setCharset(String charset) { this.charset = charset; }
     public long getQueryIntervalMs() { return queryIntervalMs; }
     public void setQueryIntervalMs(long queryIntervalMs) { this.queryIntervalMs = queryIntervalMs; }
+    public long getQueryFirstDelaySeconds() { return queryFirstDelaySeconds; }
+    public void setQueryFirstDelaySeconds(long queryFirstDelaySeconds) { this.queryFirstDelaySeconds = queryFirstDelaySeconds; }
     public long getQrExpireSeconds() { return qrExpireSeconds; }
     public void setQrExpireSeconds(long qrExpireSeconds) { this.qrExpireSeconds = qrExpireSeconds; }
     public String getChannelId() { return channelId; }
