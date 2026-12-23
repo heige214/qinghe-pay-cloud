@@ -35,6 +35,7 @@ public class AdminAccountService {
     private final SplitRuleMapper ruleMapper;
     private final SplitRuleItemMapper itemMapper;
     private final SplitRecordMapper splitMapper;
+    private final StoreOrderMapper orderMapper;
     private final AuditService auditService;
 
     @Value("${split.retry-limit:3}")
@@ -42,12 +43,14 @@ public class AdminAccountService {
 
     public AdminAccountService(AccountMapper accountMapper, AccountLedgerMapper ledgerMapper,
                                SplitRuleMapper ruleMapper, SplitRuleItemMapper itemMapper,
-                               SplitRecordMapper splitMapper, AuditService auditService) {
+                               SplitRecordMapper splitMapper, StoreOrderMapper orderMapper,
+                               AuditService auditService) {
         this.accountMapper = accountMapper;
         this.ledgerMapper = ledgerMapper;
         this.ruleMapper = ruleMapper;
         this.itemMapper = itemMapper;
         this.splitMapper = splitMapper;
+        this.orderMapper = orderMapper;
         this.auditService = auditService;
     }
 
@@ -232,18 +235,24 @@ public class AdminAccountService {
         List<SplitRuleItem> items = itemMapper.selectList(new LambdaQueryWrapper<SplitRuleItem>()
                 .eq(SplitRuleItem::getRuleId, rule.getId()).orderByAsc(SplitRuleItem::getPriority));
         if (items.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "规则无明细项");
+        String storeId = orderMapper.selectStoreIdById(orderId);
+        if (storeId == null || storeId.isBlank()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "订单不存在或缺少门店归属: " + orderId);
+        }
 
         String ruleSnapshot = toSnapshot(rule, items);
+        Map<String, String> names = accountNames();
         List<RecordVo> result = new ArrayList<>();
         for (SplitRuleItem item : items) {
             long amt = Math.round(amount * (double) item.getRatio() / RATIO_TOTAL);
+            String accountId = resolveReceiverAccount(item, storeId);
             String recId = newId("SPL");
             SplitRecord rec = new SplitRecord();
             rec.setId(recId);
             rec.setOrderId(orderId);
             rec.setRuleId(rule.getId());
             rec.setRuleSnapshot(ruleSnapshot);
-            rec.setReceiverAccountId(item.getAccountId());
+            rec.setReceiverAccountId(accountId);
             rec.setRatio(item.getRatio());
             rec.setAmount(amt);
             rec.setStatus("SUCCESS");
@@ -251,8 +260,8 @@ public class AdminAccountService {
             rec.setCreatedAt(now);
             splitMapper.insert(rec);
             // 写收益账户流水并更新余额（IN, biz_type=SPLIT）
-            creditAccount(item.getAccountId(), amt, "SPLIT", recId);
-            result.add(toRecordVo(rec, accountNames()));
+            creditAccount(accountId, amt, "SPLIT", recId);
+            result.add(toRecordVo(rec, names));
         }
         audit("SPLIT_EXECUTE", "order", orderId, Map.of("amount", amount, "records", result.size(), "rule", rule.getId()));
         return result;
@@ -342,7 +351,7 @@ public class AdminAccountService {
         accountMapper.updateById(a);
     }
 
-    /** 规则校验：三方合计恰好 10000，ratio >= 0，账户存在。STORE 缺省自动补齐。 */
+    /** 规则校验：三方合计恰好 10000；PLATFORM/HQ 必绑固定账户，STORE 禁止绑固定账户（执行期按订单门店解析）。 */
     private void validateRule(SplitRuleCreateReq req) {
         if (req.name() == null || req.name().isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "规则名称不能为空");
         List<ReceiverReq> rs = normalizeReceivers(req.receivers());
@@ -350,9 +359,53 @@ public class AdminAccountService {
         if (total != RATIO_TOTAL) throw new BizException(ErrorCode.BAD_REQUEST, "三方比例合计必须为 10000（当前 " + total + "）");
         for (ReceiverReq r : rs) {
             if (r.ratio() == null || r.ratio() < 0) throw new BizException(ErrorCode.BAD_REQUEST, "比例必须为非负整数（万分比）");
-            if (r.accountId() != null && !r.accountId().isBlank() && accountMapper.selectById(r.accountId()) == null)
-                throw new BizException(ErrorCode.NOT_FOUND, "收益账户不存在: " + r.accountId());
+            if ("STORE".equals(r.receiverType())) {
+                if (r.accountId() != null && !r.accountId().isBlank()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "门店收益账户按订单所属门店自动匹配，不可绑定固定账户");
+                }
+            } else {
+                if (r.accountId() == null || r.accountId().isBlank()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "收益方【" + r.receiverType() + "】未指定到账账户");
+                }
+                requireActiveAccount(r.accountId(), expectedType(r.receiverType()));
+            }
         }
+    }
+
+    private static String expectedType(String receiverType) {
+        return "PLATFORM".equals(receiverType) ? "PLATFORM_FEE" : "PROFIT";
+    }
+
+    private Account requireActiveAccount(String accountId, String expectedType) {
+        Account a = accountMapper.selectById(accountId);
+        if (a == null) throw new BizException(ErrorCode.NOT_FOUND, "收益账户不存在: " + accountId);
+        if (!"ACTIVE".equals(a.getStatus())) throw new BizException(ErrorCode.BAD_REQUEST, "收益账户已停用: " + accountId);
+        if (!expectedType.equals(a.getType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "收益账户类型不匹配: " + accountId + " 应为 " + expectedType);
+        }
+        return a;
+    }
+
+    /** 按 B 口径解析收益账户：PLATFORM/HQ 取规则明细固定账户；STORE 按订单所属门店动态匹配。 */
+    private String resolveReceiverAccount(SplitRuleItem item, String storeId) {
+        String type = item.getReceiverType();
+        if ("STORE".equals(type)) {
+            List<Account> candidates = accountMapper.selectList(new LambdaQueryWrapper<Account>()
+                    .eq(Account::getOwnerId, storeId)
+                    .in(Account::getType, "STORE_SUB", "SUB_MERCHANT")
+                    .eq(Account::getStatus, "ACTIVE"));
+            int count = candidates == null ? 0 : candidates.size();
+            if (count != 1) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "门店 " + storeId + " 未配置唯一 ACTIVE 收益账户（当前 " + count + " 个），分账已回滚");
+            }
+            return candidates.get(0).getId();
+        }
+        if (item.getAccountId() == null || item.getAccountId().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "规则明细缺少到账账户: " + item.getId());
+        }
+        requireActiveAccount(item.getAccountId(), expectedType(type));
+        return item.getAccountId();
     }
 
     /** 归一化收益方：校验类型，STORE 由滑块补齐时如未传 ratio 则自动算 10000-其他。 */
@@ -378,7 +431,7 @@ public class AdminAccountService {
             it.setReceiverType(r.receiverType());
             it.setRatio(r.ratio());
             it.setFixedAmount(0L);
-            it.setAccountId(r.accountId());
+            it.setAccountId("STORE".equals(r.receiverType()) ? null : r.accountId());
             it.setPriority(priority++);
             it.setCreatedAt(LocalDateTime.now());
             itemMapper.insert(it);

@@ -17,4 +17,8 @@ public interface StoreOrderMapper extends BaseMapper<StoreOrder> {
             + "pay_method AS payMethod, status, cashier_id AS cashierId, created_at AS createdAt "
             + "FROM orders WHERE id = #{id} FOR UPDATE")
     StoreOrder selectForUpdate(@Param("id") String id);
+
+    /** 按订单ID只读查询所属门店，供 04 分账执行期按门店解析收益账户（租户由拦截器自动注入） */
+    @Select("SELECT store_id FROM orders WHERE id = #{id} LIMIT 1")
+    String selectStoreIdById(@Param("id") String id);
 }
