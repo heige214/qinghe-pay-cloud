@@ -4082,6 +4082,333 @@ paths:
                     properties:
                       data: { $ref: "#/components/schemas/AdminProductItem" }
 
+  # ============================================================
+  # 管理后台 10 风控预警接口追加（2026-12-23）
+  # ============================================================
+
+  /admin/risk-rules:
+    get:
+      tags: [风控]
+      summary: 风控规则分页查询（keyword/status/alertLevel）
+      x-required-permission: risk:rule:edit
+      x-portal: ADMIN
+      parameters:
+        - name: keyword
+          in: query
+          description: 规则名称 / 场景 / 触发条件关键词
+          schema: { type: string }
+        - name: status
+          in: query
+          description: 状态（1 启用 / 0 停用）
+          schema: { type: integer, enum: [0, 1] }
+        - name: alertLevel
+          in: query
+          description: 预警级别
+          schema: { type: string, enum: [WARN, ERROR, CRITICAL] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskRulePage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskRulePage" }
+    post:
+      tags: [风控]
+      summary: 新增风控规则（名称租户内唯一，写审计日志）
+      x-required-permission: risk:rule:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskRuleSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskRule；名称重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskRule" }
+
+  /admin/risk-rules/{id}:
+    put:
+      tags: [风控]
+      summary: 编辑风控规则（名称租户内唯一，写审计日志）
+      x-required-permission: risk:rule:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskRuleSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskRule；名称重复返回 10001，规则不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskRule" }
+    delete:
+      tags: [风控]
+      summary: 删除风控规则（存在关联预警时禁止删除，提示改为停用）
+      x-required-permission: risk:rule:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；存在关联预警返回 10001，规则不存在返回 10002
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
+  /admin/risk-rules/{id}/status:
+    patch:
+      tags: [风控]
+      summary: 风控规则启停（1 启用 / 0 停用，写审计日志）
+      x-required-permission: risk:rule:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskRuleStatusReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskRule；状态非法返回 10001，规则不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskRule" }
+
+  /admin/risk-alerts:
+    get:
+      tags: [风控]
+      summary: 风控预警分页查询（level/handleStatus/startDate/endDate/keyword，带规则名）
+      x-required-permission: risk:event:view
+      x-portal: ADMIN
+      parameters:
+        - name: level
+          in: query
+          schema: { type: string, enum: [WARN, ERROR, CRITICAL] }
+        - name: handleStatus
+          in: query
+          schema: { type: string, enum: [PENDING, HANDLED, IGNORED] }
+        - name: startDate
+          in: query
+          description: 预警开始日期 yyyy-MM-dd
+          schema: { type: string, format: date }
+        - name: endDate
+          in: query
+          description: 预警结束日期 yyyy-MM-dd
+          schema: { type: string, format: date }
+        - name: keyword
+          in: query
+          description: 规则名 / 目标类型 / 目标值 / 订单号 / 详情 / 处理人关键词
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskAlertPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskAlertPage" }
+
+  /admin/risk-alerts/{id}:
+    get:
+      tags: [风控]
+      summary: 风控预警详情（带规则名与处理人）
+      x-required-permission: risk:event:view
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskAlert；预警不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskAlert" }
+
+  /admin/risk-alerts/{id}/ack:
+    post:
+      tags: [风控]
+      summary: 确认处理预警（仅 PENDING 可处理，默认 HANDLED，可传 IGNORED）
+      x-required-permission: risk:alert:ack
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskAlertAckReq" }
+      responses:
+        "200":
+          description: 成功，data 为更新后的 AdminRiskAlert；非 PENDING 返回 10001，预警不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskAlert" }
+
+  /admin/risk-alerts/{id}/freeze:
+    post:
+      tags: [风控]
+      summary: 冻结预警目标（写入 risk_lists BLACK 并置预警 HANDLED，不改会员/员工账号）
+      x-required-permission: risk:account:freeze
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功，data 为更新后的 AdminRiskAlert；非 PENDING/目标已在黑名单返回 10001，预警不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskAlert" }
+
+  /admin/risk-lists:
+    get:
+      tags: [风控]
+      summary: 黑白名单分页查询（listType/objectType/keyword）
+      x-required-permission: risk:list:view
+      x-portal: ADMIN
+      parameters:
+        - name: listType
+          in: query
+          schema: { type: string, enum: [BLACK, WHITE] }
+        - name: objectType
+          in: query
+          schema: { type: string, enum: [MEMBER, USER, PHONE, DEVICE] }
+        - name: keyword
+          in: query
+          description: 对象值 / 原因关键词
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskListPage
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskListPage" }
+    post:
+      tags: [风控]
+      summary: 新增黑白名单（同类型+对象类型+对象值不可重复，created_by 为当前用户）
+      x-required-permission: risk:list:edit
+      x-portal: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskListSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskList；对象重复返回 10001
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskList" }
+
+  /admin/risk-lists/{id}:
+    put:
+      tags: [风控]
+      summary: 编辑黑白名单（对象重复校验，写审计日志）
+      x-required-permission: risk:list:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminRiskListSaveReq" }
+      responses:
+        "200":
+          description: 成功，data 为 AdminRiskList；对象重复返回 10001，记录不存在返回 10002
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Result"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/AdminRiskList" }
+    delete:
+      tags: [风控]
+      summary: 删除黑白名单（写审计日志）
+      x-required-permission: risk:list:edit
+      x-portal: ADMIN
+      parameters:
+        - $ref: "#/components/parameters/IdParam"
+      responses:
+        "200":
+          description: 成功；记录不存在返回 10002
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -5018,3 +5345,108 @@ components:
           type: array
           description: 全量覆盖商品适用门店
           items: { type: string }
+
+    # ---------- 管理后台 10 风控预警（2026-12-23 追加） ----------
+
+    AdminRiskRule:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scenario: { type: string, description: 风控场景 }
+        conditionThreshold: { type: string, description: 触发条件 / 阈值表达式 }
+        alertLevel: { type: string, enum: [WARN, ERROR, CRITICAL] }
+        status: { type: integer, enum: [0, 1], description: 1 启用 / 0 停用 }
+        createdAt: { type: string, description: yyyy-MM-dd HH:mm:ss }
+
+    AdminRiskRulePage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminRiskRule" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminRiskRuleSaveReq:
+      type: object
+      required: [name, scenario, conditionThreshold, alertLevel]
+      properties:
+        name: { type: string }
+        scenario: { type: string }
+        conditionThreshold: { type: string }
+        alertLevel: { type: string, enum: [WARN, ERROR, CRITICAL] }
+        status: { type: integer, enum: [0, 1], description: 留空默认 1 启用 }
+
+    AdminRiskRuleStatusReq:
+      type: object
+      required: [status]
+      properties:
+        status: { type: integer, enum: [0, 1] }
+
+    AdminRiskAlert:
+      type: object
+      properties:
+        id: { type: string }
+        ruleId: { type: string, nullable: true }
+        ruleName: { type: string, nullable: true }
+        level: { type: string, enum: [WARN, ERROR, CRITICAL] }
+        targetType: { type: string, nullable: true, enum: [MEMBER, USER, PHONE, DEVICE] }
+        targetId: { type: string, nullable: true }
+        orderId: { type: string, nullable: true }
+        handleStatus: { type: string, enum: [PENDING, HANDLED, IGNORED] }
+        handledBy: { type: string, nullable: true }
+        handledByName: { type: string, nullable: true }
+        handledAt: { type: string, nullable: true, description: yyyy-MM-dd HH:mm:ss }
+        detail: { type: string, nullable: true }
+        createdAt: { type: string, description: yyyy-MM-dd HH:mm:ss }
+
+    AdminRiskAlertPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminRiskAlert" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminRiskAlertAckReq:
+      type: object
+      properties:
+        handleStatus: { type: string, enum: [HANDLED, IGNORED], description: 默认 HANDLED }
+        remark: { type: string, nullable: true, description: 处理备注，拼入 detail }
+
+    AdminRiskList:
+      type: object
+      properties:
+        id: { type: string }
+        listType: { type: string, enum: [BLACK, WHITE] }
+        objectType: { type: string, enum: [MEMBER, USER, PHONE, DEVICE] }
+        objectValue: { type: string }
+        reason: { type: string, nullable: true }
+        expireAt: { type: string, nullable: true, description: yyyy-MM-dd HH:mm:ss，空为永久 }
+        createdBy: { type: string, nullable: true }
+        createdByName: { type: string, nullable: true }
+        createdAt: { type: string, description: yyyy-MM-dd HH:mm:ss }
+
+    AdminRiskListPage:
+      type: object
+      properties:
+        list:
+          type: array
+          items: { $ref: "#/components/schemas/AdminRiskList" }
+        total: { type: integer }
+        page: { type: integer }
+        pageSize: { type: integer }
+
+    AdminRiskListSaveReq:
+      type: object
+      required: [listType, objectType, objectValue]
+      properties:
+        listType: { type: string, enum: [BLACK, WHITE] }
+        objectType: { type: string, enum: [MEMBER, USER, PHONE, DEVICE] }
+        objectValue: { type: string }
+        reason: { type: string, nullable: true }
+        expireAt: { type: string, nullable: true, description: yyyy-MM-dd HH:mm:ss，空为永久 }
