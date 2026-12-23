@@ -55,7 +55,9 @@ alipay:
   notify-url: ${ALIPAY_NOTIFY_URL:https://23290d64.r78.cpolar.top/api/v1/public/alipay/notify}
   sign-type: RSA2
   charset: UTF-8
-  query-interval-ms: ${ALIPAY_QUERY_INTERVAL_MS:60000}
+  query-interval-ms: ${ALIPAY_QUERY_INTERVAL_MS:15000}
+  # F16：首次查单最小等待（秒），避免关单失败后长时间悬挂
+  query-first-delay-seconds: ${ALIPAY_QUERY_FIRST_DELAY_SECONDS:20}
   qr-expire-seconds: 120
   channel-id: CH_ALIPAY
 

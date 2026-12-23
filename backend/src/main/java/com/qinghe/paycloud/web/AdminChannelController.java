@@ -1,13 +1,16 @@
 package com.qinghe.paycloud.web;
 
 import com.qinghe.paycloud.auth.RequirePermission;
+import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.Result;
 import com.qinghe.paycloud.dto.AdminChannelDtos.*;
+import com.qinghe.paycloud.gateway.AlipaySandboxGateway;
 import com.qinghe.paycloud.service.AdminChannelService;
 import com.qinghe.paycloud.service.ChannelMetricsService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 渠道中心（03）。portal=ADMIN 由 AuthInterceptor 对 /api/v1/admin/** 统一强制（门店 token 返回 20003）。
@@ -20,9 +23,14 @@ import java.util.List;
 public class AdminChannelController {
 
     private final AdminChannelService service;
+    private final AlipaySandboxGateway alipayGateway;
+    private final AuditService auditService;
 
-    public AdminChannelController(AdminChannelService service) {
+    public AdminChannelController(AdminChannelService service, AlipaySandboxGateway alipayGateway,
+                                  AuditService auditService) {
         this.service = service;
+        this.alipayGateway = alipayGateway;
+        this.auditService = auditService;
     }
 
     /** 渠道列表 */
@@ -121,6 +129,18 @@ public class AdminChannelController {
     @RequirePermission("channel:view")
     public Result<ChannelMetricsService.OverviewVo> metrics() {
         return Result.ok(service.overview());
+    }
+
+    /** F04 支付宝网关连通性自检（不回显私钥、无资金动作、不计入渠道业务指标） */
+    @GetMapping("/channels/alipay/self-check")
+    @RequirePermission("channel:view")
+    public Result<AlipaySandboxGateway.SelfCheckVo> alipaySelfCheck() {
+        AlipaySandboxGateway.SelfCheckVo vo = alipayGateway.selfCheck();
+        auditService.record("CHANNEL_SELF_CHECK", "channel", "CH_ALIPAY",
+                Map.of("ready", vo.configReady(), "reachable", vo.gatewayReachable(),
+                        "signatureVerified", vo.signatureVerified(), "responseMs", vo.responseMs(),
+                        "traceId", vo.traceId() == null ? "" : vo.traceId()));
+        return Result.ok(vo);
     }
 
     /** 渠道日志：默认近 24 小时，hours=0 查询全部 */

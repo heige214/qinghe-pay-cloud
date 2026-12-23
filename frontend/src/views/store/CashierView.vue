@@ -28,6 +28,14 @@
       <span class="nt-tag">非当班</span>
       当前当班收银员为 {{ terminal.currentShift.cashierName }}，仅本人可开单收款。
     </div>
+    <div v-if="qrCloseFailed" class="sv-notice qr-close-alert">
+      <span class="nt-tag">关单待处理</span>
+      订单 {{ qrCloseFailed.orderNo }} 支付宝侧关单未成功（{{ qrCloseFailed.message }}），请勿重复收款。
+      <div class="qr-close-actions">
+        <button class="sv-btn sm" :disabled="qrCloseHandling" @click="retryCloseFailed">重试关单</button>
+        <button class="sv-btn sm" :disabled="qrCloseHandling" @click="reconcileCloseFailed">核对并关闭本地单</button>
+      </div>
+    </div>
 
     <div class="cashier-grid">
       <!-- 商品区 -->
@@ -291,19 +299,52 @@ function stopQrPolling() {
   if (qrTimer !== null) { clearInterval(qrTimer); qrTimer = null }
 }
 const qrClosePending = new Set<string>()
-async function requestCloseQrOrder(id: string) {
+const qrCloseFailed = ref<{ id: string; orderNo: string; message: string } | null>(null)
+const qrCloseHandling = ref(false)
+async function requestCloseQrOrder(id: string, orderNo = '') {
   if (qrClosePending.has(id)) return
   qrClosePending.add(id)
   try {
     let r = await terminal.closeAlipayQrOrder(id)
     if (!r.ok) {
-      // 网关偶发抖动时先自动重试一次；仍失败交由后端补偿任务关闭，提示用户勿重复支付
+      // 网关偶发抖动时先自动重试一次；仍失败提供显式「重试 / 核对并关闭本地单」入口
       await new Promise((resolve) => setTimeout(resolve, 500))
       r = await terminal.closeAlipayQrOrder(id)
     }
-    if (!r.ok) toast('关单未成功，系统将自动补偿关闭该订单，请勿重复支付', true)
+    if (!r.ok) {
+      qrCloseFailed.value = { id, orderNo: orderNo || id, message: r.message }
+      toast('关单未成功，请重试或核对后关闭本地单，勿重复收款', true)
+    } else if (qrCloseFailed.value?.id === id) {
+      qrCloseFailed.value = null
+    }
   } finally {
     qrClosePending.delete(id)
+  }
+}
+async function retryCloseFailed() {
+  const target = qrCloseFailed.value
+  if (!target || qrCloseHandling.value) return
+  qrCloseHandling.value = true
+  try {
+    await requestCloseQrOrder(target.id, target.orderNo)
+  } finally {
+    qrCloseHandling.value = false
+  }
+}
+async function reconcileCloseFailed() {
+  const target = qrCloseFailed.value
+  if (!target || qrCloseHandling.value) return
+  qrCloseHandling.value = true
+  try {
+    const r = await terminal.reconcileAndCloseQrOrder(target.id)
+    if (r.ok) {
+      qrCloseFailed.value = null
+      toast(r.message)
+    } else {
+      toast(r.message, true)
+    }
+  } finally {
+    qrCloseHandling.value = false
   }
 }
 function cancelQrPayment() {
@@ -314,8 +355,9 @@ watch(qrVisible, (v, oldV) => {
   stopQrPolling()
   if (!v && oldV && qrOrder.value) {
     const id = qrOrder.value.id
+    const orderNo = qrOrder.value.orderNo
     qrOrder.value = null
-    void requestCloseQrOrder(id)
+    void requestCloseQrOrder(id, orderNo)
   }
 })
 onUnmounted(() => {
@@ -545,6 +587,8 @@ async function submitOrder() {
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .color-dot.active { border-color: var(--cinnabar); }
+.qr-close-alert { border-color: var(--cinnabar); color: var(--ink); }
+.qr-close-actions { display: flex; gap: 8px; margin-top: 8px; }
 @media (max-width: 1100px) {
   .cashier-grid { grid-template-columns: 1fr; }
   .products { grid-template-columns: repeat(4, 1fr); }

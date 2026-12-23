@@ -102,6 +102,26 @@
             <div class="rule-name-row">
               <input v-model="draftName" class="rule-name-input" placeholder="规则名称，如：连锁茶饮 · 标准分账模板" />
             </div>
+            <div class="rule-dim-row">
+              <label>业务类型
+                <select v-model="draftBizType" class="rule-dim-select">
+                  <option value="ALL">ALL · 全部支付方式</option>
+                  <option value="ALIPAY_QR">ALIPAY_QR · 支付宝扫码</option>
+                  <option value="SCAN">SCAN · 扫码</option>
+                  <option value="CARD">CARD · 刷卡</option>
+                  <option value="BALANCE">BALANCE · 余额</option>
+                </select>
+              </label>
+              <label>主体范围
+                <input v-model="draftSubjectScope" class="rule-dim-input" list="scope-options"
+                  placeholder="ALL / TENANT:T001 / STORE:S001" />
+                <datalist id="scope-options">
+                  <option value="ALL">全部主体</option>
+                  <option value="TENANT:T001">租户 T001</option>
+                  <option value="STORE:S001">门店 S001</option>
+                </datalist>
+              </label>
+            </div>
             <div class="canvas-actions">
               <span class="total-hint" :class="{ ok: ratioTotal === 10000, bad: ratioTotal !== 10000 }">
                 合计 {{ ratioPercent(ratioTotal) }}{{ ratioTotal === 10000 ? ' ✓' : '（须=100%）' }}
@@ -260,6 +280,8 @@ const canCompensate = computed(() => can('split:compensation:operate'))
 // 编排草稿
 const selectedRuleId = ref('')
 const draftName = ref('')
+const draftBizType = ref('ALL')
+const draftSubjectScope = ref('ALL')
 const draftAmount = ref(10000) // 分，默认 ¥100
 const customYuan = ref(100)
 const platformRatio = ref(2000)
@@ -346,6 +368,8 @@ async function onSelectRule() {
   const r = rules.value.find(x => x.id === selectedRuleId.value)
   if (!r) {
     draftName.value = ''
+    draftBizType.value = 'ALL'
+    draftSubjectScope.value = 'ALL'
     platformRatio.value = 2000
     hqRatio.value = 3000
     storeRatio.value = 5000
@@ -353,6 +377,8 @@ async function onSelectRule() {
     return
   }
   draftName.value = r.name
+  draftBizType.value = r.bizType || 'ALL'
+  draftSubjectScope.value = r.subjectScope || 'ALL'
   try {
     const detail = await getRule(r.id)
     const byType = new Map(detail.items.map(i => [i.receiverType, i]))
@@ -384,7 +410,10 @@ async function saveRule() {
     // 保存前调 preview 做服务端口径校验（不落库）
     const preview: PreviewVo = await previewSplit({ amount: draftAmount.value, receivers: buildReceivers() })
     if (preview.remainder !== 0) { ElMessage.warning('服务端试算存在未分配余额'); return }
-    const body = { name: draftName.value, receivers: buildReceivers(), status: 'ACTIVE' }
+    const body = {
+      name: draftName.value, receivers: buildReceivers(), status: 'ACTIVE',
+      bizType: draftBizType.value, subjectScope: draftSubjectScope.value.trim().toUpperCase() || 'ALL'
+    }
     if (selectedRuleId.value) await updateRule(selectedRuleId.value, body)
     else await createRule(body)
     ElMessage.success('规则已保存，自生效时间起对新订单生效')
@@ -531,6 +560,10 @@ onMounted(load)
 .rule-name-row { margin-top: 12px; }
 .rule-name-input { width: 100%; padding: 6px 8px; border: 1px solid var(--line-strong);
   background: var(--paper); border-radius: 3px; color: var(--ink); font-size: 12px; }
+.rule-dim-row { display: flex; gap: 8px; margin-top: 6px; }
+.rule-dim-row label { flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--ink-soft); }
+.rule-dim-select, .rule-dim-input { width: 100%; padding: 5px 6px; border: 1px solid var(--line);
+  background: var(--paper); border-radius: 3px; color: var(--ink); font-size: 11px; }
 .canvas-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .total-hint { font-size: 12px; }
 .total-hint.ok { color: var(--success); }

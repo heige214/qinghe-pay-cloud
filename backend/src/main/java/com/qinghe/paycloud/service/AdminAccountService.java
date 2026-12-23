@@ -77,7 +77,8 @@ public class AdminAccountService {
                 .stream().map(r -> new RuleVo(r.getId(), r.getName(), r.getStatus(),
                         TimeUtil.fmt(r.getEffectiveAt()), "ACTIVE".equals(r.getStatus()),
                         itemMapper.selectCount(new LambdaQueryWrapper<SplitRuleItem>()
-                                .eq(SplitRuleItem::getRuleId, r.getId())).intValue()))
+                                .eq(SplitRuleItem::getRuleId, r.getId())).intValue(),
+                        dim(r.getBizType()), dim(r.getSubjectScope())))
                 .toList();
     }
 
@@ -91,7 +92,8 @@ public class AdminAccountService {
                         it.getAccountId(), accountNames.get(it.getAccountId()), it.getPriority()))
                 .toList();
         return new RuleDetailVo(r.getId(), r.getName(), r.getStatus(), TimeUtil.fmt(r.getEffectiveAt()),
-                r.getCreatedBy(), TimeUtil.fmt(r.getCreatedAt()), items);
+                r.getCreatedBy(), TimeUtil.fmt(r.getCreatedAt()), items,
+                dim(r.getBizType()), dim(r.getSubjectScope()));
     }
 
     // ==================== F2 新建 / 编辑规则 ====================
@@ -105,13 +107,16 @@ public class AdminAccountService {
         r.setName(req.name().trim());
         r.setStatus(req.status() == null || req.status().isBlank() ? "DRAFT" : req.status().trim().toUpperCase());
         r.setEffectiveAt(parseDate(req.effectiveAt()));
+        r.setBizType(normalizeBizType(req.bizType()));
+        r.setSubjectScope(normalizeSubjectScope(req.subjectScope()));
         r.setCreatedBy(currentUserId());
         r.setCreatedAt(LocalDateTime.now());
         ruleMapper.insert(r);
         saveItems(id, req.receivers());
-        audit("RULE_CREATE", "split_rule", id, Map.of("name", r.getName(), "items", req.receivers().size()));
+        audit("RULE_CREATE", "split_rule", id, Map.of("name", r.getName(), "items", req.receivers().size(),
+                "bizType", r.getBizType(), "subjectScope", r.getSubjectScope()));
         return new RuleVo(id, r.getName(), r.getStatus(), TimeUtil.fmt(r.getEffectiveAt()),
-                "ACTIVE".equals(r.getStatus()), req.receivers().size());
+                "ACTIVE".equals(r.getStatus()), req.receivers().size(), r.getBizType(), r.getSubjectScope());
     }
 
     @Transactional
@@ -121,12 +126,15 @@ public class AdminAccountService {
         r.setName(req.name().trim());
         if (req.status() != null && !req.status().isBlank()) r.setStatus(req.status().trim().toUpperCase());
         if (req.effectiveAt() != null) r.setEffectiveAt(parseDate(req.effectiveAt()));
+        r.setBizType(normalizeBizType(req.bizType()));
+        r.setSubjectScope(normalizeSubjectScope(req.subjectScope()));
         ruleMapper.updateById(r);
         itemMapper.delete(new LambdaQueryWrapper<SplitRuleItem>().eq(SplitRuleItem::getRuleId, id));
         saveItems(id, req.receivers());
-        audit("RULE_UPDATE", "split_rule", id, Map.of("name", r.getName(), "items", req.receivers().size()));
+        audit("RULE_UPDATE", "split_rule", id, Map.of("name", r.getName(), "items", req.receivers().size(),
+                "bizType", r.getBizType(), "subjectScope", r.getSubjectScope()));
         return new RuleVo(id, r.getName(), r.getStatus(), TimeUtil.fmt(r.getEffectiveAt()),
-                "ACTIVE".equals(r.getStatus()), req.receivers().size());
+                "ACTIVE".equals(r.getStatus()), req.receivers().size(), r.getBizType(), r.getSubjectScope());
     }
 
     // ==================== F3 试算（不落库）====================
@@ -157,7 +165,7 @@ public class AdminAccountService {
         audit("RULE_STATUS", "split_rule", id, Map.of("status", r.getStatus()));
         int count = itemMapper.selectCount(new LambdaQueryWrapper<SplitRuleItem>().eq(SplitRuleItem::getRuleId, id)).intValue();
         return new RuleVo(id, r.getName(), r.getStatus(), TimeUtil.fmt(r.getEffectiveAt()),
-                "ACTIVE".equals(r.getStatus()), count);
+                "ACTIVE".equals(r.getStatus()), count, dim(r.getBizType()), dim(r.getSubjectScope()));
     }
 
     // ==================== F5/F6/F7 账户树 / 新增 / 流水 ====================
@@ -240,28 +248,34 @@ public class AdminAccountService {
                 new LambdaQueryWrapper<SplitRecord>().eq(SplitRecord::getOrderId, orderId));
         if (!existing.isEmpty()) return toVos(existing);
         // 按订单行加锁串行化并发触发（回调 + 查单补偿 + 手动 execute），account_ledger 唯一键再兜底
-        txTemplate.executeWithoutResult(s -> {
-            if (orderMapper.selectForUpdate(orderId) == null) {
-                throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
-            }
+        StoreOrder locked = txTemplate.execute(s -> {
+            StoreOrder o = orderMapper.selectForUpdate(orderId);
+            if (o == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
+            return o;
         });
+        String storeId = locked.getStoreId();
+        if (storeId == null || storeId.isBlank()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "订单不存在或缺少门店归属: " + orderId);
+        }
 
+        // F15：按订单业务类型（pay_method）与主体范围（tenant/store）匹配规则，精确维度优先于 ALL
         LocalDateTime now = LocalDateTime.now();
         List<SplitRule> candidates = ruleMapper.selectList(new LambdaQueryWrapper<SplitRule>()
                 .eq(SplitRule::getStatus, "ACTIVE")
-                .and(w -> w.isNull(SplitRule::getEffectiveAt).or().le(SplitRule::getEffectiveAt, now))
-                .orderByDesc(SplitRule::getEffectiveAt)
-                .orderByDesc(SplitRule::getCreatedAt)
-                .orderByDesc(SplitRule::getId));
-        if (candidates.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "无生效的分账规则");
+                .and(w -> w.isNull(SplitRule::getEffectiveAt).or().le(SplitRule::getEffectiveAt, now)))
+                .stream()
+                .filter(r -> ruleMatches(r, locked))
+                .sorted(Comparator
+                        .comparingInt((SplitRule r) -> ruleSpecificity(r, locked)).reversed()
+                        .thenComparing(SplitRule::getEffectiveAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(SplitRule::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(SplitRule::getId, Comparator.reverseOrder()))
+                .toList();
+        if (candidates.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "无匹配该订单业务类型/主体范围的有效分账规则");
         SplitRule rule = candidates.get(0);
         List<SplitRuleItem> items = itemMapper.selectList(new LambdaQueryWrapper<SplitRuleItem>()
                 .eq(SplitRuleItem::getRuleId, rule.getId()).orderByAsc(SplitRuleItem::getPriority));
         if (items.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "规则无明细项");
-        String storeId = orderMapper.selectStoreIdById(orderId);
-        if (storeId == null || storeId.isBlank()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "订单不存在或缺少门店归属: " + orderId);
-        }
 
         String ruleSnapshot = toSnapshot(rule, items);
         long[] amounts = allocateAmounts(amount, items);
@@ -594,6 +608,8 @@ public class AdminAccountService {
     /** 规则校验：三方合计恰好 10000；PLATFORM/HQ 必绑固定账户，STORE 禁止绑固定账户（执行期按订单门店解析）。 */
     private void validateRule(SplitRuleCreateReq req) {
         if (req.name() == null || req.name().isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "规则名称不能为空");
+        normalizeBizType(req.bizType());
+        normalizeSubjectScope(req.subjectScope());
         List<ReceiverReq> rs = normalizeReceivers(req.receivers());
         long total = rs.stream().mapToLong(r -> r.ratio() == null ? 0L : r.ratio()).sum();
         if (total != RATIO_TOTAL) throw new BizException(ErrorCode.BAD_REQUEST, "三方比例合计必须为 10000（当前 " + total + "）");
@@ -614,6 +630,45 @@ public class AdminAccountService {
 
     private static String expectedType(String receiverType) {
         return "PLATFORM".equals(receiverType) ? "PLATFORM_FEE" : "PROFIT";
+    }
+
+    // ---- F15 规则维度：业务类型（orders.pay_method）+ 主体范围（ALL/TENANT:id/STORE:id）----
+
+    private static String dim(String v) {
+        return v == null || v.isBlank() ? "ALL" : v.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String normalizeBizType(String v) {
+        String s = dim(v);
+        if (!"ALL".equals(s) && !s.matches("[A-Z0-9_]{1,32}")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "业务类型须为 ALL 或支付方式枚举（如 ALIPAY_QR/SCAN）");
+        }
+        return s;
+    }
+
+    private static String normalizeSubjectScope(String v) {
+        String s = dim(v);
+        if ("ALL".equals(s)) return s;
+        if ((s.startsWith("TENANT:") || s.startsWith("STORE:")) && s.length() > 7
+                && !s.substring(s.indexOf(':') + 1).isBlank()) return s;
+        throw new BizException(ErrorCode.BAD_REQUEST, "主体范围须为 ALL / TENANT:<租户ID> / STORE:<门店ID>");
+    }
+
+    private static boolean ruleMatches(SplitRule rule, StoreOrder order) {
+        String biz = dim(rule.getBizType());
+        if (!"ALL".equals(biz) && !biz.equalsIgnoreCase(dim(order.getPayMethod()))) return false;
+        String scope = dim(rule.getSubjectScope());
+        if ("ALL".equals(scope)) return true;
+        if (scope.startsWith("TENANT:")) return scope.substring(7).equalsIgnoreCase(dim(order.getTenantId()));
+        if (scope.startsWith("STORE:")) return scope.substring(6).equalsIgnoreCase(dim(order.getStoreId()));
+        return true;
+    }
+
+    private static int ruleSpecificity(SplitRule rule, StoreOrder order) {
+        int score = 0;
+        if (!"ALL".equals(dim(rule.getBizType()))) score += 1;
+        if (!"ALL".equals(dim(rule.getSubjectScope()))) score += 2;
+        return score;
     }
 
     private Account requireActiveAccount(String accountId, String expectedType) {
@@ -683,6 +738,8 @@ public class AdminAccountService {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("rule", rule.getName());
         snapshot.put("ruleId", rule.getId());
+        snapshot.put("bizType", dim(rule.getBizType()));
+        snapshot.put("subjectScope", dim(rule.getSubjectScope()));
         List<Map<String, Object>> details = items.stream().map(it -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("type", it.getReceiverType());

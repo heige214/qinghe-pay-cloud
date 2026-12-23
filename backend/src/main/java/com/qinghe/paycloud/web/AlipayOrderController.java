@@ -73,4 +73,17 @@ public class AlipayOrderController {
         }
         return Result.ok(true);
     }
+
+    /** F16：关单失败后核对支付宝真实状态，确认未支付才安全关闭本地单（已支付则入账） */
+    @PostMapping("/{id}/alipay-close-reconcile")
+    @RequirePermission("cashier:order:create")
+    public Result<AlipayPayService.ReconcileResult> reconcileCloseQr(@PathVariable String id) {
+        StoreStaff staff = AuthContext.require();
+        StoreOrder order = orderMapper.selectOne(new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getId, id)
+                .eq(StoreOrder::getStoreId, staff.getStoreId())
+                .last("limit 1"));
+        if (order == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在");
+        return Result.ok(alipayPayService.reconcileAndClose(id));
+    }
 }

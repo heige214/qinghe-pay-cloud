@@ -20,6 +20,8 @@ export interface RuleVo {
   effectiveAt: string | null
   enabled: boolean
   itemCount: number
+  bizType: string
+  subjectScope: string
 }
 
 export interface RuleItemVo {
@@ -39,6 +41,8 @@ export interface RuleDetailVo {
   createdBy: string
   createdAt: string
   items: RuleItemVo[]
+  bizType: string
+  subjectScope: string
 }
 
 export interface PreviewDetailVo {
@@ -131,9 +135,9 @@ export function yuan(cents: number | null | undefined): string {
 // 规则
 export const listRules = () => http<RuleVo[]>('/split-rules')
 export const getRule = (id: string) => http<RuleDetailVo>(`/split-rules/${encodeURIComponent(id)}`)
-export const createRule = (body: { name: string; receivers: ReceiverReq[]; status?: string; effectiveAt?: string }) =>
+export const createRule = (body: { name: string; receivers: ReceiverReq[]; status?: string; effectiveAt?: string; bizType?: string; subjectScope?: string }) =>
   http<RuleVo>('/split-rules', { method: 'POST', body })
-export const updateRule = (id: string, body: { name: string; receivers: ReceiverReq[]; status?: string; effectiveAt?: string }) =>
+export const updateRule = (id: string, body: { name: string; receivers: ReceiverReq[]; status?: string; effectiveAt?: string; bizType?: string; subjectScope?: string }) =>
   http<RuleVo>(`/split-rules/${encodeURIComponent(id)}`, { method: 'PUT', body })
 export const previewSplit = (body: { amount: number; receivers: ReceiverReq[] }) =>
   http<PreviewVo>('/split-rules/preview', { method: 'POST', body })

@@ -160,6 +160,19 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     }
   }
 
+  /** F16：关单失败后核对支付宝真实状态，确认未支付才安全关闭本地单 */
+  async function reconcileAndCloseQrOrder(id: string): Promise<{
+    ok: boolean; closed: boolean; paid: boolean; message: string
+  }> {
+    try {
+      const r = await storeApi.reconcileCloseAlipayQrOrder(id)
+      await refreshAll()
+      return { ok: true, closed: r.closed, paid: r.paid, message: r.message }
+    } catch (e) {
+      return { ok: false, closed: false, paid: false, message: errMsg(e) }
+    }
+  }
+
   /** 店长添加新商品（默认上架，名称本店唯一） */
   async function addProduct(input: { name: string; price: number; color: string }): Promise<{ ok: boolean; message: string }> {
     try {
@@ -298,7 +311,7 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
     level, isManager, isOnDuty, currentStaff,
     refreshAll, refreshShift, loadMemberLogs,
-    createOrder, createAlipayQrOrder, orderStatus, closeAlipayQrOrder, addProduct, toggleSoldOut, refundOrder,
+    createOrder, createAlipayQrOrder, orderStatus, closeAlipayQrOrder, reconcileAndCloseQrOrder, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
     confirmShift,
     toggleStaff, setOnDuty,

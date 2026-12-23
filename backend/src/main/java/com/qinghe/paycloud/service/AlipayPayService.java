@@ -184,7 +184,9 @@ public class AlipayPayService {
     @Scheduled(fixedDelayString = "${alipay.query-interval-ms:60000}")
     public void compensatePendingOrders() {
         LocalDateTime now = LocalDateTime.now();
-        LocalDateTime threshold = now.minusSeconds(props.getQrExpireSeconds() + 10L);
+        // F16：首次查单等待取「二维码有效期+10s」与「query-first-delay-seconds」较小值，缩短悬挂窗口
+        long firstDelay = Math.max(1L, props.getQueryFirstDelaySeconds());
+        LocalDateTime threshold = now.minusSeconds(Math.min(props.getQrExpireSeconds() + 10L, firstDelay));
         List<StoreOrder> pending = orderMapper.selectPendingAlipayGlobal(threshold);
         for (StoreOrder order : pending) {
             String tenantId = order.getTenantId();
@@ -241,6 +243,68 @@ public class AlipayPayService {
         channelLog(order.getTenantId(), order.getChannelId(), "INFO",
                 "ALIPAY_CLOSED", "order_no=" + brief(order.getOrderNo()));
         return ok;
+    }
+
+    /** F16 显式核对结果：closed=本地已安全关闭，paid=查单发现已支付并已入账 */
+    public record ReconcileResult(boolean closed, boolean paid, String status, String message) {}
+
+    /**
+     * F16 关单失败后的「核对并关闭本地单」：先主动查支付宝真实交易状态，
+     * 确认未支付（或交易不存在）才落本地 CLOSED；已支付则入账；查单失败绝不盲关，防止用户仍能扫码付款。
+     */
+    public ReconcileResult reconcileAndClose(String orderId) {
+        StoreOrder order = orderMapper.selectById(orderId);
+        if (order == null) return new ReconcileResult(false, false, "NOT_FOUND", "订单不存在");
+        if (!"ALIPAY_QR".equals(order.getPayMethod())) {
+            return new ReconcileResult(false, false, order.getStatus(), "非支付宝扫码订单，无需核对关单");
+        }
+        if (!"PENDING".equals(order.getStatus())) {
+            return new ReconcileResult(false, false, order.getStatus(), "订单当前状态无需关闭");
+        }
+        String tenantId = order.getTenantId();
+        if (tenantId == null || tenantId.isBlank()) {
+            return new ReconcileResult(false, false, order.getStatus(), "订单缺少租户归属，无法核对支付宝交易");
+        }
+        ReconcileResult[] holder = new ReconcileResult[1];
+        AuthContext.runWithTenant(tenantId, () -> holder[0] = doReconcileAndClose(order));
+        return holder[0];
+    }
+
+    private ReconcileResult doReconcileAndClose(StoreOrder order) {
+        try {
+            AlipayGateway.TradeResult result = gateway.queryTrade(order.getOrderNo());
+            if (result.isSuccess()) {
+                if (result.totalAmount() != null && !result.totalAmount().isBlank()
+                        && new BigDecimal(result.totalAmount())
+                                .compareTo(BigDecimal.valueOf(order.getAmount(), 2)) != 0) {
+                    return new ReconcileResult(false, false, "AMOUNT_MISMATCH", "支付宝侧金额与本地不一致，请人工核对");
+                }
+                boolean ok = selfProvider.getObject().confirmSuccess(order.getId(), result.tradeNo(), null,
+                        result.totalAmount(), result.tradeStatus(), "QUERY");
+                if (ok) triggerSplit(order.getId(), order.getAmount());
+                return new ReconcileResult(false, ok, ok ? "SUCCESS" : order.getStatus(),
+                        ok ? "支付宝侧已支付，已完成入账" : "支付入账未成功，请稍后重试");
+            }
+            if (gateway.closeTrade(order.getOrderNo()) && selfProvider.getObject().markClosed(order.getId())) {
+                channelLog(order.getTenantId(), order.getChannelId(), "INFO", "ALIPAY_CLOSED",
+                        "order_no=" + brief(order.getOrderNo()) + " source=RECONCILE");
+                return new ReconcileResult(true, false, "CLOSED", "已核对支付宝未支付并关闭本地单");
+            }
+            return new ReconcileResult(false, false, order.getStatus(), "支付宝关单未成功，请重试或等待自动补偿");
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.contains("交易不存在") || msg.contains("ACQ.TRADE_NOT_EXIST")) {
+                if (selfProvider.getObject().markClosed(order.getId())) {
+                    channelLog(order.getTenantId(), order.getChannelId(), "INFO", "ALIPAY_CLOSED",
+                            "order_no=" + brief(order.getOrderNo()) + " source=RECONCILE_NOT_EXIST");
+                    return new ReconcileResult(true, false, "CLOSED", "支付宝交易不存在，已关闭本地单");
+                }
+            }
+            channelLog(order.getTenantId(), order.getChannelId(), "WARN", "ALIPAY_CLOSE_FAIL",
+                    "order_no=" + brief(order.getOrderNo()) + " reason=" + brief(msg));
+            return new ReconcileResult(false, false, order.getStatus(),
+                    "支付宝查单未成功，为避免重复支付暂不关闭本地单");
+        }
     }
 
     /** 落本地关单状态与事件（须在事务内，由代理调用） */

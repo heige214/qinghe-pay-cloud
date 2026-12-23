@@ -225,6 +225,23 @@ export function setRouteRuleStatus(id: string, status: 0 | 1): Promise<RouteRule
   })
 }
 
+/** F04 支付宝网关自检结果（绝不回显私钥） */
+export interface AlipaySelfCheckVo {
+  configReady: boolean
+  gatewayReachable: boolean
+  signatureVerified: boolean
+  responseMs: number
+  appIdMasked: string
+  gatewayHost: string
+  message: string
+  traceId: string | null
+}
+
+/** 支付宝网关连通性自检（不回显私钥、无资金动作） */
+export function alipaySelfCheck(): Promise<AlipaySelfCheckVo> {
+  return http<AlipaySelfCheckVo>('/admin/channels/alipay/self-check')
+}
+
 /** 万分比 → 百分比字符串：38 → 0.38% */
 export function feePercent(feeRate: number | null | undefined): string {
   if (feeRate == null) return '—'
