@@ -7,6 +7,7 @@ import { http } from './http'
 
 export interface ReceiverReq {
   receiverType: 'PLATFORM' | 'HQ' | 'STORE'
+  /** 仅 PLATFORM / HQ 必填；STORE 不传，执行期按订单所属门店自动匹配收益账户 */
   accountId?: string | null
   ratio: number
   name?: string

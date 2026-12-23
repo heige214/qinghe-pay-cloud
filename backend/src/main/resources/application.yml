@@ -37,6 +37,20 @@ split:
 settlement:
   batch-interval-ms: ${SETTLEMENT_BATCH_INTERVAL_MS:300000}
 
+# 支付宝当面付（沙箱）：应用私钥仅通过环境变量 ALIPAY_PRIVATE_KEY 注入，禁止写入代码库与日志
+alipay:
+  app-id: ${ALIPAY_APP_ID:9021000175606717}
+  seller-id: ${ALIPAY_SELLER_ID:2088721124557565}
+  gateway: ${ALIPAY_GATEWAY:https://openapi-sandbox.dl.alipaydev.com/gateway.do}
+  private-key: ${ALIPAY_PRIVATE_KEY:}
+  public-key: ${ALIPAY_PUBLIC_KEY:MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnO3oAG+roX6jyV1WOyildUwGnpWDjbpHjjCaH5zxnj7B5Lvwm1gzduFX9gOiC34Dn4IXsbCXBsML5sZHJrPk7/Sh4mkzjNRB7VT5P68oJ/IH65MG/ByALH7gGws10s1jqQdIkhQyNYdEGLnUHP9Fp+9YD+RNnY6Po5u2mgNp07w86KtnPkeLajJ/sfWh3LElCl18xvxtEM683WdJnZcEe1JOE2t1vPK71F8EKFfeKOUkAuXEFpWon884DpTiVu7qmjWahfQhdsJ8Hb+T/4cRIOwjePkeYU6qYJR9CcF1D1O7jv5IGM8cTMJbtPHDy+d8lRbx/G8ncduJ2ej5ZkTvEwIDAQAB}
+  notify-url: ${ALIPAY_NOTIFY_URL:https://23290d64.r78.cpolar.top/api/v1/public/alipay/notify}
+  sign-type: RSA2
+  charset: UTF-8
+  query-interval-ms: ${ALIPAY_QUERY_INTERVAL_MS:60000}
+  qr-expire-seconds: 120
+  channel-id: CH_ALIPAY
+
 logging:
   level:
     com.qinghe.paycloud: INFO

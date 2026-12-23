@@ -132,6 +132,34 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     }
   }
 
+  /** 支付宝当面付预下单：返回二维码，订单进入 PENDING，由异步通知确认 */
+  async function createAlipayQrOrder(input: Omit<PayInput, 'method'>): Promise<
+    PayOutput & { qrCode?: string; expireSeconds?: number }
+  > {
+    try {
+      const res = await storeApi.createAlipayQrOrder(input)
+      return { ok: true, message: '请扫码支付', order: res.order, qrCode: res.qrCode, expireSeconds: res.expireSeconds }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
+  /** 查询订单状态，供支付宝扫码轮询使用 */
+  function orderStatus(id: string): Promise<StoreOrder> {
+    return storeApi.orderStatus(id)
+  }
+
+  /** 取消支付宝扫码支付：关闭支付宝侧交易并落本地 CLOSED */
+  async function closeAlipayQrOrder(id: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      await storeApi.closeAlipayQrOrder(id)
+      await refreshAll()
+      return { ok: true, message: '订单已关闭' }
+    } catch (e) {
+      return { ok: false, message: errMsg(e) }
+    }
+  }
+
   /** 店长添加新商品（默认上架，名称本店唯一） */
   async function addProduct(input: { name: string; price: number; color: string }): Promise<{ ok: boolean; message: string }> {
     try {
@@ -270,7 +298,7 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
     currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
     level, isManager, isOnDuty, currentStaff,
     refreshAll, refreshShift, loadMemberLogs,
-    createOrder, addProduct, toggleSoldOut, refundOrder,
+    createOrder, createAlipayQrOrder, orderStatus, closeAlipayQrOrder, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
     confirmShift,
     toggleStaff, setOnDuty,

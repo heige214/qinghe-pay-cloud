@@ -1,7 +1,7 @@
 /** 门店终端业务模型（金额单位：分） */
 
-export type PayMethod = 'scan' | 'card' | 'balance'
-export type OrderStatus = 'paid' | 'refunded'
+export type PayMethod = 'scan' | 'card' | 'balance' | 'alipay_qr'
+export type OrderStatus = 'pending' | 'paid' | 'refunded' | 'closed'
 export type StaffLevel = 'manager' | 'clerk'
 export type MemberLevel = '普通' | '银卡' | '金卡'
 export type DeviceType = 'POS' | '收款码' | '平板' | '打印机'
@@ -10,6 +10,7 @@ export const payMethodNames: Record<PayMethod, string> = {
   scan: '扫码支付',
   card: '银行卡',
   balance: '会员储值',
+  alipay_qr: '支付宝扫码',
 }
 
 export const memberLevelConfig: Record<MemberLevel, { discount: number; label: string }> = {
