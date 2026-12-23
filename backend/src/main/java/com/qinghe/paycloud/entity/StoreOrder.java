@@ -16,6 +16,10 @@ public class StoreOrder {
     private String storeId;
     @TableField("order_no")
     private String orderNo;
+    @TableField("trade_no")
+    private String tradeNo;
+    @TableField("channel_id")
+    private String channelId;
     @TableField("shift_id")
     private String shiftId;
     @TableField("member_id")

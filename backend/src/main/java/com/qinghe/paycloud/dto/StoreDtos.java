@@ -52,6 +52,10 @@ public final class StoreDtos {
     public record CreateOrderReq(List<OrderItemReq> items, String method, String memberId) {
     }
 
+    /** 支付宝当面付预下单结果：订单为 PENDING，需扫码支付后由异步通知确认 */
+    public record AlipayQrVo(OrderVo order, String qrCode, long expireSeconds) {
+    }
+
     public record RefundReq(String reason) {
     }
 
@@ -123,7 +127,7 @@ public final class StoreDtos {
 
     public record DailySummaryVo(
             String date,
-            DailyMethodVo scan, DailyMethodVo card, DailyMethodVo balance,
+            DailyMethodVo scan, DailyMethodVo card, DailyMethodVo balance, DailyMethodVo alipayQr,
             int totalCount, long totalAmount,
             int refundCount, long refundAmount
     ) {

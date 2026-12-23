@@ -19,7 +19,9 @@ public class AuditService {
         if (current == null) return;
         AuditLog log = new AuditLog();
         log.setTenantId(current.getTenantId());
-        log.setStaffId(current.getId());
+        // 支付宝异步通知/定时补偿等系统内部触发无登录用户，按既有审计约定记为 SYSTEM
+        String actorId = current.getId() == null || current.getId().isBlank() ? "SYSTEM" : current.getId();
+        log.setStaffId(actorId);
         log.setAction(action);
         log.setTargetType(targetType);
         log.setTargetId(targetId);

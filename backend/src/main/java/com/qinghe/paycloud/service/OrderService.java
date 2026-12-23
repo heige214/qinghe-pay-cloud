@@ -5,6 +5,8 @@ import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.TimeUtil;
+import com.qinghe.paycloud.config.AlipayProperties;
+import com.qinghe.paycloud.dto.StoreDtos.AlipayQrVo;
 import com.qinghe.paycloud.dto.StoreDtos.CreateOrderReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderItemReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
@@ -12,15 +14,18 @@ import com.qinghe.paycloud.dto.StoreDtos.RefundReq;
 import com.qinghe.paycloud.entity.Member;
 import com.qinghe.paycloud.entity.MemberLog;
 import com.qinghe.paycloud.entity.OrderItem;
+import com.qinghe.paycloud.entity.Payment;
 import com.qinghe.paycloud.entity.Product;
 import com.qinghe.paycloud.entity.ProductStore;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.Store;
 import com.qinghe.paycloud.entity.StoreOrder;
 import com.qinghe.paycloud.entity.StoreStaff;
+import com.qinghe.paycloud.gateway.AlipayGateway;
 import com.qinghe.paycloud.mapper.MemberLogMapper;
 import com.qinghe.paycloud.mapper.MemberMapper;
 import com.qinghe.paycloud.mapper.OrderItemMapper;
+import com.qinghe.paycloud.mapper.PaymentMapper;
 import com.qinghe.paycloud.mapper.ProductMapper;
 import com.qinghe.paycloud.mapper.ProductStoreMapper;
 import com.qinghe.paycloud.mapper.ShiftMapper;
@@ -28,6 +33,7 @@ import com.qinghe.paycloud.mapper.StoreMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -48,11 +54,17 @@ public class OrderService {
     private final ShiftMapper shiftMapper;
     private final OrderAssembler assembler;
     private final AuditService auditService;
+    private final PaymentMapper paymentMapper;
+    private final AlipayGateway alipayGateway;
+    private final AlipayProperties alipayProperties;
+    private final TransactionTemplate txTemplate;
 
     public OrderService(StoreOrderMapper orderMapper, OrderItemMapper orderItemMapper,
                         ProductMapper productMapper, ProductStoreMapper productStoreMapper, MemberMapper memberMapper,
                         MemberLogMapper memberLogMapper, StoreMapper storeMapper,
-                        ShiftMapper shiftMapper, OrderAssembler assembler, AuditService auditService) {
+                        ShiftMapper shiftMapper, OrderAssembler assembler, AuditService auditService,
+                        PaymentMapper paymentMapper, AlipayGateway alipayGateway, AlipayProperties alipayProperties,
+                        TransactionTemplate txTemplate) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.productMapper = productMapper; this.productStoreMapper = productStoreMapper;
@@ -62,6 +74,10 @@ public class OrderService {
         this.shiftMapper = shiftMapper;
         this.assembler = assembler;
         this.auditService = auditService;
+        this.paymentMapper = paymentMapper;
+        this.alipayGateway = alipayGateway;
+        this.alipayProperties = alipayProperties;
+        this.txTemplate = txTemplate;
     }
 
     /** 本店流水：仅店长可查看 */
@@ -79,14 +95,123 @@ public class OrderService {
     @Transactional
     public OrderVo createOrder(CreateOrderReq req) {
         StoreStaff staff = AuthContext.require();
+        OrderDraft d = buildDraft(req, staff);
+        if ("alipay_qr".equals(d.method())) {
+            throw new BizException(10001, "支付宝扫码请调用预下单接口");
+        }
+        if ("balance".equals(d.method()) && (d.member() == null || d.member().getBalance() < d.amount())) {
+            throw new BizException(d.member() == null ? 30015 : 30016,
+                    d.member() == null ? "会员储值支付需先识别会员" : "会员储值余额不足");
+        }
+
+        StoreOrder order = newOrder(d, staff, "SUCCESS", null);
+        orderMapper.insert(order);
+        insertItems(d, staff, order.getId());
+        insertPayment(d, staff, order.getId(), "SUCCESS", null);
+
+        if ("balance".equals(d.method()) && d.member() != null) {
+            long balanceAfter = d.member().getBalance() - d.amount();
+            d.member().setBalance(balanceAfter);
+            memberMapper.updateById(d.member());
+            MemberLog log = new MemberLog();
+            log.setId(TimeUtil.newId("ml"));
+            log.setStoreId(staff.getStoreId());
+            log.setMemberId(d.member().getId());
+            log.setType("CONSUME");
+            log.setAmount(d.amount());
+            log.setBalanceAfter(balanceAfter);
+            log.setOrderId(order.getId());
+            log.setNote("消费 · " + d.orderNo());
+            log.setCreatedBy(staff.getId());
+            log.setOperatorId(staff.getId());
+            log.setIdempotencyKey(TimeUtil.newId("idem"));
+            log.setCreatedAt(d.now());
+            memberLogMapper.insert(log);
+        }
+        return assembler.toVo(order);
+    }
+
+    /** 支付宝当面付预下单：网关调用放在事务外，短事务落 PENDING 订单与流水，避免外部接口拉长事务导致死锁 */
+    public AlipayQrVo createAlipayQrOrder(CreateOrderReq req) {
+        StoreStaff staff = AuthContext.require();
+        OrderDraft d = buildDraft(req, staff);
+        if (!"alipay_qr".equals(d.method())) {
+            throw new BizException(10001, "仅支付宝扫码支持预下单");
+        }
+        String subject = "青禾支付云 · " + d.orderNo();
+        String qrCode = alipayGateway.createQrCode(d.orderNo(), d.amount(), subject);
+        StoreOrder order = txTemplate.execute(status -> {
+            StoreOrder created = newOrder(d, staff, "PENDING", alipayProperties.getChannelId());
+            orderMapper.insert(created);
+            insertItems(d, staff, created.getId());
+            insertPayment(d, staff, created.getId(), "PENDING", alipayProperties.getChannelId());
+            return created;
+        });
+        return new AlipayQrVo(assembler.toVo(order), qrCode, alipayProperties.getQrExpireSeconds());
+    }
+
+    private StoreOrder newOrder(OrderDraft d, StoreStaff staff, String status, String channelId) {
+        StoreOrder order = new StoreOrder();
+        order.setId(TimeUtil.newId("o"));
+        order.setTenantId(staff.getTenantId());
+        order.setStoreId(staff.getStoreId());
+        order.setOrderNo(d.orderNo());
+        order.setChannelId(channelId);
+        order.setShiftId(d.activeShift().getId());
+        order.setMemberId(d.member() == null ? null : d.member().getId());
+        order.setSubtotal(d.subtotal());
+        order.setDiscount(d.discount());
+        order.setAmount(d.amount());
+        order.setPayMethod(d.dbMethod());
+        order.setStatus(status);
+        order.setCashierId(staff.getId());
+        order.setCreatedAt(d.now());
+        return order;
+    }
+
+    private void insertItems(OrderDraft d, StoreStaff staff, String orderId) {
+        for (int i = 0; i < d.products().size(); i++) {
+            Product p = d.products().get(i);
+            int qty = d.qtys().get(i);
+            OrderItem item = new OrderItem();
+            item.setId(TimeUtil.newId("oi"));
+            item.setOrderId(orderId);
+            item.setProductId(p.getId());
+            item.setProductName(p.getName());
+            item.setPrice(p.getPrice());
+            item.setQty(qty);
+            item.setAmount(p.getPrice() * qty);
+            if (item.getTenantId() == null) item.setTenantId(staff.getTenantId());
+            orderItemMapper.insert(item);
+        }
+    }
+
+    private void insertPayment(OrderDraft d, StoreStaff staff, String orderId, String status, String channelId) {
+        Payment payment = new Payment();
+        payment.setId(TimeUtil.newId("pay"));
+        payment.setTenantId(staff.getTenantId());
+        payment.setOrderId(orderId);
+        payment.setPayMethod(d.dbMethod());
+        payment.setAmount(d.amount());
+        payment.setStatus(status);
+        payment.setChannelId(channelId);
+        payment.setIdempotencyKey("PAY_" + d.orderNo());
+        payment.setPaidAt("SUCCESS".equals(status) ? d.now() : null);
+        payment.setCreatedAt(d.now());
+        paymentMapper.insert(payment);
+    }
+
+    /** 订单校验与服务端计价，被普通下单与支付宝预下单共用 */
+    private OrderDraft buildDraft(CreateOrderReq req, StoreStaff staff) {
         if (req == null || req.items() == null || req.items().isEmpty()) {
             throw new BizException(10001, "请先选择商品");
         }
         String method = req.method() == null ? "" : req.method().trim();
-        String dbMethod = switch (method) { case "scan" -> "SCAN"; case "card" -> "CARD"; case "balance" -> "BALANCE"; default -> method; };
-        if (!List.of("scan", "card", "balance").contains(method)) {
-            throw new BizException(10001, "支付方式不正确");
-        }
+        String dbMethod = switch (method) {
+            case "scan" -> "SCAN"; case "card" -> "CARD";
+            case "balance" -> "BALANCE"; case "alipay_qr" -> "ALIPAY_QR";
+            default -> throw new BizException(10001, "支付方式不正确");
+        };
 
         Shift activeShift = shiftMapper.selectOne(new LambdaQueryWrapper<Shift>()
                 .eq(Shift::getStoreId, staff.getStoreId())
@@ -106,7 +231,6 @@ public class OrderService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        String orderId = TimeUtil.newId("o");
         String orderNoPrefix = "QH" + TimeUtil.compactDate(now.toLocalDate());
         Long todayCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
                 .likeRight(StoreOrder::getOrderNo, orderNoPrefix));
@@ -147,67 +271,13 @@ public class OrderService {
                 ? 0
                 : Math.round(subtotal * (1 - MemberService.discountRate(member.getLevel())));
         long amount = subtotal - discount;
+        return new OrderDraft(method, dbMethod, activeShift, orderNo, subtotal, discount, amount,
+                member, products, qtys, now);
+    }
 
-        if ("balance".equals(method)) {
-            if (member == null) {
-                throw new BizException(30015, "会员储值支付需先识别会员");
-            }
-            if (member.getBalance() < amount) {
-                throw new BizException(30016, "会员储值余额不足");
-            }
-        }
-
-        StoreOrder order = new StoreOrder();
-        order.setId(orderId);
-        order.setStoreId(staff.getStoreId());
-        order.setOrderNo(orderNo);
-        order.setShiftId(activeShift.getId());
-        order.setMemberId(member == null ? null : member.getId());
-        order.setSubtotal(subtotal);
-        order.setDiscount(discount);
-        order.setAmount(amount);
-        order.setPayMethod(dbMethod);
-        order.setStatus("SUCCESS");
-        order.setCashierId(staff.getId());
-        order.setCreatedAt(now);
-        orderMapper.insert(order);
-
-        for (int i = 0; i < products.size(); i++) {
-            Product p = products.get(i);
-            int qty = qtys.get(i);
-            OrderItem item = new OrderItem();
-            item.setId(TimeUtil.newId("oi"));
-            item.setOrderId(orderId);
-            item.setProductId(p.getId());
-            item.setProductName(p.getName());
-            item.setPrice(p.getPrice());
-            item.setQty(qty);
-            item.setAmount(p.getPrice() * qty);
-            if (item.getTenantId() == null) item.setTenantId(staff.getTenantId());
-            orderItemMapper.insert(item);
-        }
-
-        if ("balance".equals(method) && member != null) {
-            long balanceAfter = member.getBalance() - amount;
-            member.setBalance(balanceAfter);
-            memberMapper.updateById(member);
-            MemberLog log = new MemberLog();
-            log.setId(TimeUtil.newId("ml"));
-            log.setStoreId(staff.getStoreId());
-            log.setMemberId(member.getId());
-            log.setType("CONSUME");
-            log.setAmount(amount);
-            log.setBalanceAfter(balanceAfter);
-            log.setOrderId(orderId);
-            log.setNote("消费 · " + orderNo);
-            log.setCreatedBy(staff.getId());
-            log.setOperatorId(staff.getId());
-            log.setIdempotencyKey(TimeUtil.newId("idem"));
-            log.setCreatedAt(now);
-            memberLogMapper.insert(log);
-        }
-
-        return assembler.toVo(order);
+    private record OrderDraft(String method, String dbMethod, Shift activeShift, String orderNo,
+                              long subtotal, long discount, long amount, Member member,
+                              List<Product> products, List<Integer> qtys, LocalDateTime now) {
     }
 
     /** 退款：仅店长；储值支付原路退回余额并记流水 */
@@ -252,6 +322,14 @@ public class OrderService {
                 memberLogMapper.insert(log);
             }
         }
+        paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
+                        .eq(Payment::getOrderId, order.getId()))
+                .forEach(p -> {
+                    if ("SUCCESS".equals(p.getStatus())) {
+                        p.setStatus("REFUNDED");
+                        paymentMapper.updateById(p);
+                    }
+                });
         auditService.record("REFUND", "order", order.getId(),
                 Map.of("orderNo", order.getOrderNo(), "amount", order.getAmount()));
         return assembler.toVo(order);

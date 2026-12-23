@@ -83,12 +83,14 @@ public class OrderAssembler {
                     o.getSubtotal(), o.getDiscount(), o.getAmount(),
                     switch (o.getPayMethod() == null ? "" : o.getPayMethod()) {
                         case "SCAN" -> "scan"; case "CARD" -> "card"; case "BALANCE" -> "balance";
+                        case "ALIPAY_QR" -> "alipay_qr";
                         default -> o.getPayMethod();
                     },
                     o.getMemberId(),
                     o.getMemberId() == null ? null : memberNames.get(o.getMemberId()),
                     switch (o.getStatus() == null ? "" : o.getStatus()) {
                         case "SUCCESS" -> "paid"; case "REFUNDED" -> "refunded";
+                        case "PENDING" -> "pending"; case "CLOSED" -> "closed";
                         default -> o.getStatus();
                     },
                     o.getCashierId(),

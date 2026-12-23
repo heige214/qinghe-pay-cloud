@@ -30,6 +30,7 @@ interface DailySummaryRaw {
   scan: { count: number; amount: number }
   card: { count: number; amount: number }
   balance: { count: number; amount: number }
+  alipayQr: { count: number; amount: number }
   totalCount: number
   totalAmount: number
   refundCount: number
@@ -45,6 +46,14 @@ export const storeApi = {
   orders: () => http<StoreOrder[]>('/orders'),
   createOrder: (body: { items: { productId: string; qty: number }[]; method: PayMethod; memberId?: string }) =>
     http<StoreOrder>('/orders', { method: 'POST', body }),
+  createAlipayQrOrder: (body: { items: { productId: string; qty: number }[]; memberId?: string }) =>
+    http<{ order: StoreOrder; qrCode: string; expireSeconds: number }>('/orders/alipay-qr', {
+      method: 'POST',
+      body: { ...body, method: 'alipay_qr' as PayMethod },
+    }),
+  orderStatus: (id: string) => http<StoreOrder>(`/orders/${id}/status`),
+  closeAlipayQrOrder: (id: string) =>
+    http<boolean>(`/orders/${id}/alipay-close`, { method: 'POST', body: {} }),
   refundOrder: (id: string) => http<StoreOrder>(`/orders/${id}/refund`, { method: 'POST', body: {} }),
 
   members: () => http<StoreMember[]>('/members'),
@@ -73,7 +82,12 @@ export const storeApi = {
     const list = await http<DailySummaryRaw[]>('/shifts/daily-summary')
     return list.map((d) => ({
       date: d.date,
-      methods: { scan: d.scan, card: d.card, balance: d.balance },
+      methods: {
+        scan: d.scan,
+        card: d.card,
+        balance: d.balance,
+        alipay_qr: d.alipayQr ?? { count: 0, amount: 0 },
+      },
       totalCount: d.totalCount,
       totalAmount: d.totalAmount,
       refundCount: d.refundCount,

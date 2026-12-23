@@ -141,10 +141,14 @@ public class ShiftService {
                         acc.balance.count++;
                         acc.balance.amount += o.getAmount();
                     }
+                    case "ALIPAY_QR" -> {
+                        acc.alipayQr.count++;
+                        acc.alipayQr.amount += o.getAmount();
+                    }
                     default -> {
                     }
                 }
-            } else {
+            } else if ("REFUNDED".equals(o.getStatus()) || "PARTIAL_REFUNDED".equals(o.getStatus())) {
                 acc.refundCount++;
                 acc.refundAmount += o.getAmount();
             }
@@ -157,6 +161,7 @@ public class ShiftService {
                     new DailyMethodVo(a.scan.count, a.scan.amount),
                     new DailyMethodVo(a.card.count, a.card.amount),
                     new DailyMethodVo(a.balance.count, a.balance.amount),
+                    new DailyMethodVo(a.alipayQr.count, a.alipayQr.amount),
                     a.totalCount, a.totalAmount, a.refundCount, a.refundAmount
             ));
         }
@@ -237,6 +242,7 @@ public class ShiftService {
         final Stat scan = new Stat();
         final Stat card = new Stat();
         final Stat balance = new Stat();
+        final Stat alipayQr = new Stat();
         int totalCount;
         long totalAmount;
         int refundCount;

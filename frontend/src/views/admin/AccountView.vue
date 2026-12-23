@@ -106,7 +106,7 @@
                 合计 {{ ratioPercent(ratioTotal) }}{{ ratioTotal === 10000 ? ' ✓' : '（须=100%）' }}
               </span>
               <button v-if="canRuleEdit" type="button" class="btn primary small"
-                :disabled="ratioTotal !== 10000 || !draftName" @click="saveRule">保存规则</button>
+                :disabled="ratioTotal !== 10000 || !draftName || !accountsReady" @click="saveRule">保存规则</button>
             </div>
           </div>
 
@@ -119,6 +119,14 @@
               <div class="rc-head"><span class="rc-dot" />{{ rc.label }}</div>
               <strong class="rc-amount">{{ yuan(rc.amount) }}</strong>
               <span class="rc-ratio">{{ ratioPercent(rc.ratio) }}</span>
+              <template v-if="rc.key !== 'store'">
+                <label class="rc-account-label">到账账户</label>
+                <select v-model="accountBindings[rc.key]" class="rc-account">
+                  <option value="">请选择账户</option>
+                  <option v-for="a in accountsFor(rc.key)" :key="a.id" :value="a.id">{{ a.name }}</option>
+                </select>
+              </template>
+              <span v-else class="rc-note">按订单所属门店自动入账</span>
             </div>
           </div>
         </div>
@@ -197,7 +205,7 @@ import { can } from '@/api/auth'
 import { ElMessage } from 'element-plus'
 import {
   accountOverview, accountTree, listRules, listRecords, listAccounts, previewSplit,
-  createRule, updateRule, createAccount, retryRecord, compensateRecord,
+  getRule, createRule, updateRule, createAccount, retryRecord, compensateRecord,
   yuan, ratioPercent,
   type AccountNodeVo, type AccountVo, type RuleVo, type RecordVo, type OverviewVo, type ReceiverReq, type PreviewVo
 } from '@/api/adminAccount'
@@ -242,6 +250,20 @@ const platformRatio = ref(2000)
 const hqRatio = ref(3000)
 const storeRatio = ref(5000)
 const ratioTotal = computed(() => platformRatio.value + hqRatio.value + storeRatio.value)
+const accountBindings = reactive<Record<string, string>>({ platform: '', hq: '' })
+const accountsReady = computed(() => !!accountBindings.platform && !!accountBindings.hq)
+
+function accountsFor(key: string): AccountVo[] {
+  const type = key === 'platform' ? 'PLATFORM_FEE' : 'PROFIT'
+  return flatAccounts.value.filter(a => a.type === type && a.status === 'ACTIVE')
+}
+function autoSelectAccounts() {
+  for (const key of ['platform', 'hq']) {
+    if (accountBindings[key]) continue
+    const options = accountsFor(key)
+    if (options.length === 1) accountBindings[key] = options[0].id
+  }
+}
 
 const amountPresets = [100, 500, 1280, 5000]
 
@@ -279,6 +301,7 @@ async function load() {
     if (rl.status === 'fulfilled') rules.value = rl.value
     if (rec.status === 'fulfilled') records.value = rec.value.list
     if (acc.status === 'fulfilled') flatAccounts.value = acc.value.list
+    autoSelectAccounts()
     const failed = results.find(r => r.status === 'rejected')
     if (failed && (failed as PromiseRejectedResult).reason?.code === 20001) {
       error.value = '登录已失效，请重新登录'
@@ -301,16 +324,36 @@ function onCustomAmount() {
 function onSlider() {
   storeRatio.value = Math.max(0, 10000 - platformRatio.value - hqRatio.value)
 }
-function onSelectRule() {
+async function onSelectRule() {
   const r = rules.value.find(x => x.id === selectedRuleId.value)
-  if (!r) { draftName.value = ''; platformRatio.value = 2000; hqRatio.value = 3000; storeRatio.value = 5000; return }
+  if (!r) {
+    draftName.value = ''
+    platformRatio.value = 2000
+    hqRatio.value = 3000
+    storeRatio.value = 5000
+    autoSelectAccounts()
+    return
+  }
   draftName.value = r.name
+  try {
+    const detail = await getRule(r.id)
+    const byType = new Map(detail.items.map(i => [i.receiverType, i]))
+    const p = byType.get('PLATFORM')
+    const h = byType.get('HQ')
+    const s = byType.get('STORE')
+    if (p) { platformRatio.value = Number(p.ratio); accountBindings.platform = p.accountId ?? '' }
+    if (h) { hqRatio.value = Number(h.ratio); accountBindings.hq = h.accountId ?? '' }
+    if (s) storeRatio.value = Number(s.ratio)
+    autoSelectAccounts()
+  } catch (e: any) {
+    ElMessage.error(e?.message ?? '加载规则详情失败')
+  }
 }
 
 function buildReceivers(): ReceiverReq[] {
   return [
-    { receiverType: 'PLATFORM', ratio: platformRatio.value, name: '平台技术服务' },
-    { receiverType: 'HQ', ratio: hqRatio.value, name: '总部分润' },
+    { receiverType: 'PLATFORM', accountId: accountBindings.platform || null, ratio: platformRatio.value, name: '平台技术服务' },
+    { receiverType: 'HQ', accountId: accountBindings.hq || null, ratio: hqRatio.value, name: '总部分润' },
     { receiverType: 'STORE', ratio: storeRatio.value, name: '门店 · 含子商户' }
   ]
 }
@@ -318,6 +361,7 @@ function buildReceivers(): ReceiverReq[] {
 async function saveRule() {
   if (ratioTotal.value !== 10000) { ElMessage.warning('三方比例合计须为 100%'); return }
   if (!draftName.value) { ElMessage.warning('请填写规则名称'); return }
+  if (!accountsReady.value) { ElMessage.warning('请先为平台技术服务与总部分润选择到账账户'); return }
   try {
     // 保存前调 preview 做服务端口径校验（不落库）
     const preview: PreviewVo = await previewSplit({ amount: draftAmount.value, receivers: buildReceivers() })
@@ -328,6 +372,7 @@ async function saveRule() {
     ElMessage.success('规则已保存，自生效时间起对新订单生效')
     rules.value = await listRules()
     selectedRuleId.value = rules.value[0]?.id ?? ''
+    await onSelectRule()
   } catch (e: any) {
     ElMessage.error(e?.message ?? '保存失败')
   }
@@ -350,6 +395,7 @@ function newRule() {
   storeRatio.value = 5000
   draftAmount.value = 10000
   customYuan.value = 100
+  autoSelectAccounts()
 }
 function openAccountDialog() {
   accountForm.name = ''; accountForm.type = 'PROFIT'; accountForm.parentId = ''; accountForm.ownerId = ''
@@ -455,6 +501,10 @@ onMounted(load)
 .receiver-card.store .rc-dot { background: var(--success); }
 .rc-amount { font-size: 18px; font-family: var(--font-serif); color: var(--ink); }
 .rc-ratio { font-size: 11px; color: var(--ink-faint); }
+.rc-account-label { font-size: 11px; color: var(--ink-soft); margin-top: 4px; }
+.rc-account { width: 100%; padding: 4px 6px; border: 1px solid var(--line-strong);
+  background: var(--paper); border-radius: 3px; color: var(--ink); font-size: 12px; }
+.rc-note { font-size: 11px; color: var(--ink-faint); margin-top: 4px; }
 
 .lower-grid { display: grid; grid-template-columns: 1fr 2fr; gap: 16px; }
 .panel { padding: 16px; }
