@@ -25,6 +25,7 @@
         <div class="receipt-divider">· · · · · · · ·</div>
         <div class="receipt-row"><span>门店</span><span>{{ getSession()?.storeName || '门店' }}</span></div>
         <div class="receipt-row"><span>订单号</span><span>{{ order.orderNo }}</span></div>
+        <div v-if="order.tradeNo" class="receipt-row"><span>渠道流水号</span><span>{{ order.tradeNo }}</span></div>
         <div class="receipt-row"><span>支付方式</span><span>{{ payMethodNames[order.method] }}</span></div>
         <div v-if="order.memberName" class="receipt-row"><span>会员</span><span>{{ order.memberName }}</span></div>
         <div class="receipt-row"><span>收银员</span><span>{{ order.cashierName }}</span></div>

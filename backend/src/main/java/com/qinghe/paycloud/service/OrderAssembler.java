@@ -97,7 +97,8 @@ public class OrderAssembler {
                     staffNames.getOrDefault(o.getCashierId(), "未知"),
                     TimeUtil.fmt(o.getCreatedAt()),
                     TimeUtil.fmt(o.getRefundAt()),
-                    o.getRefundBy() == null ? null : staffNames.getOrDefault(o.getRefundBy(), o.getRefundBy())
+                    o.getRefundBy() == null ? null : staffNames.getOrDefault(o.getRefundBy(), o.getRefundBy()),
+                    o.getTradeNo(), o.getChannelId()
             ));
         }
         return result;

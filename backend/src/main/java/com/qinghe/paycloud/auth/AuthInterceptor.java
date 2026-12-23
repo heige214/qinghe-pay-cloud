@@ -17,6 +17,7 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
         this.jwtUtil=jwtUtil; this.authService=authService; this.objectMapper=objectMapper;
     }
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
+        com.qinghe.paycloud.common.TraceContext.begin();
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) return true;
         String header = request.getHeader("Authorization");
         if (header == null || !header.startsWith("Bearer ")) return deny(response, ErrorCode.UNAUTHORIZED, "未登录或登录已过期");
@@ -69,7 +70,10 @@ public class AuthInterceptor implements org.springframework.web.servlet.HandlerI
                 || p.equals("transfer/dicts") || p.equals("transfer/overview")
                 || p.equals("export-tasks") || p.startsWith("export-tasks/");
     }
-    public void afterCompletion(HttpServletRequest r, HttpServletResponse s, Object h, Exception e) { AuthContext.clear(); }
+    public void afterCompletion(HttpServletRequest r, HttpServletResponse s, Object h, Exception e) {
+        AuthContext.clear();
+        com.qinghe.paycloud.common.TraceContext.clear();
+    }
     private boolean deny(HttpServletResponse response, int code, String message) throws IOException {
         response.setStatus(200);
         response.setContentType("application/json;charset=UTF-8");

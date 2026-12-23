@@ -8,6 +8,7 @@ import com.qinghe.paycloud.common.ErrorCode;
 import com.qinghe.paycloud.common.TimeUtil;
 import com.qinghe.paycloud.dto.AdminOrderDtos.*;
 import com.qinghe.paycloud.entity.*;
+import com.qinghe.paycloud.gateway.AlipayGateway;
 import com.qinghe.paycloud.mapper.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +36,8 @@ public class AdminOrderService {
     private final SplitRecordMapper splitMapper;
     private final MemberLogMapper memberLogMapper;
     private final AuditService auditService;
+    private final AlipayGateway alipayGateway;
+    private final AdminAccountService accountService;
 
     /** 单笔退款阈值：超过 500 元须走 refund:approve 复核（R7）。 */
     private static final long REFUND_APPROVE_THRESHOLD = 50000L;
@@ -42,7 +45,8 @@ public class AdminOrderService {
     public AdminOrderService(StoreOrderMapper orderMapper, OrderItemMapper orderItemMapper,
                              MemberMapper memberMapper, StoreStaffMapper staffMapper, StoreMapper storeMapper,
                              PaymentMapper paymentMapper, RefundMapper refundMapper, OrderEventMapper eventMapper,
-                             SplitRecordMapper splitMapper, MemberLogMapper memberLogMapper, AuditService auditService) {
+                             SplitRecordMapper splitMapper, MemberLogMapper memberLogMapper, AuditService auditService,
+                             AlipayGateway alipayGateway, AdminAccountService accountService) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.memberMapper = memberMapper;
@@ -54,6 +58,8 @@ public class AdminOrderService {
         this.splitMapper = splitMapper;
         this.memberLogMapper = memberLogMapper;
         this.auditService = auditService;
+        this.alipayGateway = alipayGateway;
+        this.accountService = accountService;
     }
 
     /** 订单列表（筛选 + 分页 + 概览统计）。租户由 TenantLineInnerInterceptor 强制注入。 */
@@ -105,17 +111,19 @@ public class AdminOrderService {
         Map<String, Long> refundByOrder = refundMapper.selectList(new LambdaQueryWrapper<Refund>())
                 .stream().collect(Collectors.groupingBy(Refund::getOrderId,
                         Collectors.summingLong(r -> nvl(r.getAmount()))));
+        Map<String, List<SplitRecord>> splitsByOrder = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>())
+                .stream().collect(Collectors.groupingBy(SplitRecord::getOrderId));
 
         List<OrderListItemVo> list = new ArrayList<>(rows.size());
         for (StoreOrder o : rows) {
             long refunded = refundByOrder.getOrDefault(o.getId(), 0L);
             list.add(new OrderListItemVo(
-                    o.getId(), o.getOrderNo(), null,
+                    o.getId(), o.getOrderNo(), o.getTradeNo(),
                     storeNames.getOrDefault(o.getStoreId(), o.getStoreId()),
-                    null, payMethod(o.getPayMethod()),   // channelId：StoreOrder 无此字段，返回 null 而非误传订单 id
+                    o.getChannelId(), payMethod(o.getPayMethod()),
                     nvl(o.getSubtotal()), nvl(o.getDiscount()), nvl(o.getAmount()), feeOf(o),
                     displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
-                    splitStatus(refunded > 0),
+                    splitStatus(o.getId(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
                     o.getMemberId() == null ? null : memberNames.get(o.getMemberId()),
                     staffNames.getOrDefault(o.getCashierId(), null),
                     TimeUtil.fmt(o.getCreatedAt())
@@ -173,7 +181,7 @@ public class AdminOrderService {
         long refundedAmount = refunds.stream().mapToLong(r -> nvl(r.getAmount())).sum();
         long refundableAmount = Math.max(0, nvl(o.getAmount()) - refundedAmount);
         return new OrderDetailVo(
-                o.getId(), o.getOrderNo(), null, storeName, null, payMethod(o.getPayMethod()),
+                o.getId(), o.getOrderNo(), o.getTradeNo(), storeName, o.getChannelId(), payMethod(o.getPayMethod()),
                 nvl(o.getSubtotal()), nvl(o.getDiscount()), receivable(o), feeOf(o), nvl(o.getAmount()),
                 refundableAmount, refundedAmount,
                 o.getStatus(), memberName, cashierName,
@@ -264,6 +272,12 @@ public class AdminOrderService {
         boolean full = alreadyRefunded + amount >= paid;
         String finalOrderStatus = full ? "REFUNDED" : "PARTIAL_REFUNDED";
 
+        // 0. 支付宝扫码订单原路退款（out_request_no 幂等），失败则整体回滚，不留本地成功退款单
+        String alipayRefundId = null;
+        if ("ALIPAY_QR".equals(o.getPayMethod())) {
+            alipayRefundId = alipayGateway.refund(o.getOrderNo(), o.getTradeNo(), amount, reason);
+        }
+
         // 1. 退款单：状态统一 DONE（v1.3 schema 约定），记录复核人（超额退款由复核权限操作）
         Refund r = new Refund();
         r.setId(TimeUtil.newId("RF"));
@@ -278,23 +292,8 @@ public class AdminOrderService {
         r.setCreatedAt(now);
         refundMapper.insert(r);
 
-        // 2. 按原分账规则冲销：对每条原分账记录生成负向记录（金额取负、状态 REVERSED）
-        List<SplitRecord> originals = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
-                .eq(SplitRecord::getOrderId, o.getId()));
-        for (SplitRecord src : originals) {
-            SplitRecord rev = new SplitRecord();
-            rev.setId(TimeUtil.newId("SR"));
-            rev.setTenantId(src.getTenantId());
-            rev.setOrderId(o.getId());
-            rev.setRuleId(src.getRuleId());
-            rev.setRuleSnapshot(src.getRuleSnapshot());
-            rev.setReceiverAccountId(src.getReceiverAccountId());
-            rev.setRatio(src.getRatio());
-            rev.setAmount(-Math.round(nvl(src.getAmount()) * (double) amount / paid));
-            rev.setStatus("REVERSED");
-            rev.setCreatedAt(now);
-            splitMapper.insert(rev);
-        }
+        // 2. 由 04 统一冲销：写负向 account_ledger 回冲账户余额 + 负向 REVERSED 分账记录（支持部分退款）
+        accountService.reverse(o.getId(), amount, r.getId());
 
         // 3. 支付单置 REFUNDED（存在支付记录时）
         List<Payment> payments = paymentMapper.selectList(new LambdaQueryWrapper<Payment>()
@@ -342,7 +341,8 @@ public class AdminOrderService {
         ev.setOrderId(o.getId());
         ev.setEventType("REFUND");
         ev.setStatusCode(full ? "REFUNDED" : "PARTIAL_REFUNDED");
-        ev.setDescription("退款 " + amount + " 分，退款单 " + r.getId() + "，操作人 " + current.getId());
+        ev.setDescription("退款 " + amount + " 分，退款单 " + r.getId() + "，操作人 " + current.getId()
+                + (alipayRefundId == null ? "" : "，支付宝退款单 " + alipayRefundId));
         ev.setCreatedAt(now);
         eventMapper.insert(ev);
 
@@ -393,6 +393,8 @@ public class AdminOrderService {
         Map<String, Long> refundByOrder = refundMapper.selectList(new LambdaQueryWrapper<Refund>())
                 .stream().collect(Collectors.groupingBy(Refund::getOrderId,
                         Collectors.summingLong(r -> nvl(r.getAmount()))));
+        Map<String, List<SplitRecord>> splitsByOrder = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>())
+                .stream().collect(Collectors.groupingBy(SplitRecord::getOrderId));
         Map<String, String> storeNames = mapNames(storeMapper, Store::getId, Store::getName,
                 all.stream().map(StoreOrder::getStoreId).filter(Objects::nonNull).collect(Collectors.toSet()));
 
@@ -403,7 +405,8 @@ public class AdminOrderService {
                     o.getOrderNo(), storeNames.getOrDefault(o.getStoreId(), o.getStoreId()),
                     payMethod(o.getPayMethod()), String.valueOf(nvl(o.getAmount())), String.valueOf(feeOf(o)),
                     displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
-                    splitStatus(refunded > 0), TimeUtil.fmt(o.getCreatedAt())
+                    splitStatus(o.getId(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
+                    TimeUtil.fmt(o.getCreatedAt())
             };
             for (int i = 0; i < cols.length; i++) {
                 if (i > 0) sb.append(',');
@@ -450,24 +453,31 @@ public class AdminOrderService {
         return status == null ? "" : status;
     }
 
-    private String splitStatus(boolean refunded) {
-        return refunded ? "REFUNDED" : "SPLIT";
+    /** 分账状态严格由 split_records 实际状态派生，禁止按是否退款伪造「已分账」 */
+    private String splitStatus(String orderId, boolean refunded, List<SplitRecord> splits) {
+        if (splits == null || splits.isEmpty()) return refunded ? "REFUNDED" : "PENDING_SPLIT";
+        if (splits.stream().anyMatch(s -> "REVERSED".equals(s.getStatus()))) return "REVERSED";
+        if (splits.stream().anyMatch(s -> "EXCEPTION_QUEUE".equals(s.getStatus()))) return "MANUAL_REVIEW";
+        if (splits.stream().anyMatch(s -> "FAILED".equals(s.getStatus()))) return "SPLIT_FAILED";
+        if (splits.stream().anyMatch(s -> "SUCCESS".equals(s.getStatus()))) return "SPLIT";
+        return "PENDING_SPLIT";
     }
 
     private String payMethod(String m) {
         return switch (m == null ? "" : m) {
             case "SCAN" -> "scan"; case "CARD" -> "card"; case "BALANCE" -> "balance";
-            default -> m == null ? "" : m;
+            case "ALIPAY_QR" -> "alipay_qr";
+            default -> m;
         };
     }
 
     private long feeOf(StoreOrder o) {
-        // 手续费：库内 fee_amount 未在 StoreOrder 映射，按实收-应收的差额近似，缺失则为0
-        return 0L;
+        return nvl(o.getFeeAmount());
     }
 
     private long receivable(StoreOrder o) {
-        return nvl(o.getSubtotal()) - nvl(o.getDiscount());
+        return o.getReceivableAmount() == null
+                ? nvl(o.getSubtotal()) - nvl(o.getDiscount()) : o.getReceivableAmount();
     }
 
     private String splitReceiver(SplitRecord s) {

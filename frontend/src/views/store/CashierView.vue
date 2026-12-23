@@ -295,8 +295,13 @@ async function requestCloseQrOrder(id: string) {
   if (qrClosePending.has(id)) return
   qrClosePending.add(id)
   try {
-    const r = await terminal.closeAlipayQrOrder(id)
-    if (!r.ok) toast('关单未成功，系统将稍后自动关闭该订单', true)
+    let r = await terminal.closeAlipayQrOrder(id)
+    if (!r.ok) {
+      // 网关偶发抖动时先自动重试一次；仍失败交由后端补偿任务关闭，提示用户勿重复支付
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      r = await terminal.closeAlipayQrOrder(id)
+    }
+    if (!r.ok) toast('关单未成功，系统将自动补偿关闭该订单，请勿重复支付', true)
   } finally {
     qrClosePending.delete(id)
   }
@@ -408,7 +413,7 @@ async function startAlipayQr() {
   qrVisible.value = true
   stopQrPolling()
   void pollQrStatus()
-  qrTimer = window.setInterval(() => { void pollQrStatus() }, 1000)
+  qrTimer = window.setInterval(() => { void pollQrStatus() }, 2500)
 }
 
 async function submitOrder() {

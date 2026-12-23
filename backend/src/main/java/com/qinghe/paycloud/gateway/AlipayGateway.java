@@ -27,6 +27,9 @@ public interface AlipayGateway {
     /** 异步通知验签（RSA2 + 支付宝公钥） */
     boolean verifyNotify(Map<String, String> params);
 
+    /** 原路退款（alipay.trade.refund），返回支付宝退款单号 */
+    String refund(String outTradeNo, String tradeNo, long amountFen, String reason);
+
     record TradeResult(String tradeStatus, String tradeNo, String totalAmount) {
         public boolean isSuccess() {
             return "TRADE_SUCCESS".equals(tradeStatus) || "TRADE_FINISHED".equals(tradeStatus);

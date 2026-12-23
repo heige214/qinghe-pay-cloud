@@ -23,6 +23,12 @@ public class ChannelRouteRule {
     private String channelId;
     private Integer priority;
     private Integer status;
+    private String conditions;
+    @TableField("channel_sequence")
+    private String channelSequence;
+    @TableField("effective_from")
+    private LocalDateTime effectiveFrom;
+    private Integer version;
     @TableField("created_at")
     private LocalDateTime createdAt;
 }

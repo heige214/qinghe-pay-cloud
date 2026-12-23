@@ -1,18 +1,24 @@
 package com.qinghe.paycloud.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.ErrorCode;
 import com.qinghe.paycloud.common.TimeUtil;
+import com.qinghe.paycloud.common.TraceContext;
 import com.qinghe.paycloud.dto.AdminAccountDtos.*;
 import com.qinghe.paycloud.entity.*;
 import com.qinghe.paycloud.mapper.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.*;
@@ -29,6 +35,7 @@ public class AdminAccountService {
 
     private static final int RATIO_TOTAL = 10000;
     private static final long RETRY_LIMIT_DEFAULT = 3L;
+    private static final Logger log = LoggerFactory.getLogger(AdminAccountService.class);
 
     private final AccountMapper accountMapper;
     private final AccountLedgerMapper ledgerMapper;
@@ -37,6 +44,10 @@ public class AdminAccountService {
     private final SplitRecordMapper splitMapper;
     private final StoreOrderMapper orderMapper;
     private final AuditService auditService;
+    private final SysTenantMapper tenantMapper;
+    private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate txTemplate;
 
     @Value("${split.retry-limit:3}")
     private long retryLimit;
@@ -44,7 +55,8 @@ public class AdminAccountService {
     public AdminAccountService(AccountMapper accountMapper, AccountLedgerMapper ledgerMapper,
                                SplitRuleMapper ruleMapper, SplitRuleItemMapper itemMapper,
                                SplitRecordMapper splitMapper, StoreOrderMapper orderMapper,
-                               AuditService auditService) {
+                               AuditService auditService, SysTenantMapper tenantMapper, ObjectMapper objectMapper,
+                               JdbcTemplate jdbcTemplate, TransactionTemplate txTemplate) {
         this.accountMapper = accountMapper;
         this.ledgerMapper = ledgerMapper;
         this.ruleMapper = ruleMapper;
@@ -52,6 +64,10 @@ public class AdminAccountService {
         this.splitMapper = splitMapper;
         this.orderMapper = orderMapper;
         this.auditService = auditService;
+        this.tenantMapper = tenantMapper;
+        this.objectMapper = objectMapper;
+        this.jdbcTemplate = jdbcTemplate;
+        this.txTemplate = txTemplate;
     }
 
     // ==================== F1 规则列表 / 详情 ====================
@@ -212,24 +228,31 @@ public class AdminAccountService {
 
     // ==================== F10 分账执行（资金动作，幂等）====================
 
-    @Transactional
+    /**
+     * 分账执行（幂等 + 状态机）：先一次性落 PENDING 分账任务（唯一键兜底并发），
+     * 再逐条在独立事务内入账；单条失败落 FAILED + fail_reason，允许部分成功、部分失败，
+     * 由 autoRetry / 人工补偿继续处理，不再整段回滚导致「FAILED 永不产生」。
+     */
     public List<RecordVo> execute(String orderId, long amount) {
         if (orderId == null || orderId.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "订单ID不能为空");
         if (amount < 0) throw new BizException(ErrorCode.BAD_REQUEST, "金额必须非负（分）");
-        // 幂等：单订单只分一次（无 DB 唯一键，业务层先查后写 + 事务）
         List<SplitRecord> existing = splitMapper.selectList(
                 new LambdaQueryWrapper<SplitRecord>().eq(SplitRecord::getOrderId, orderId));
-        if (!existing.isEmpty()) {
-            Map<String, String> names = accountNames();
-            return existing.stream().map(r -> toRecordVo(r, names)).toList();
-        }
-        // 选生效规则：ACTIVE 且 effective_at <= now（或为空），取最新
+        if (!existing.isEmpty()) return toVos(existing);
+        // 按订单行加锁串行化并发触发（回调 + 查单补偿 + 手动 execute），account_ledger 唯一键再兜底
+        txTemplate.executeWithoutResult(s -> {
+            if (orderMapper.selectForUpdate(orderId) == null) {
+                throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
+            }
+        });
+
         LocalDateTime now = LocalDateTime.now();
         List<SplitRule> candidates = ruleMapper.selectList(new LambdaQueryWrapper<SplitRule>()
                 .eq(SplitRule::getStatus, "ACTIVE")
-                .and(w -> w.isNull(SplitRule::getEffectiveAt)
-                        .or().le(SplitRule::getEffectiveAt, now))
-                .orderByDesc(SplitRule::getEffectiveAt));
+                .and(w -> w.isNull(SplitRule::getEffectiveAt).or().le(SplitRule::getEffectiveAt, now))
+                .orderByDesc(SplitRule::getEffectiveAt)
+                .orderByDesc(SplitRule::getCreatedAt)
+                .orderByDesc(SplitRule::getId));
         if (candidates.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "无生效的分账规则");
         SplitRule rule = candidates.get(0);
         List<SplitRuleItem> items = itemMapper.selectList(new LambdaQueryWrapper<SplitRuleItem>()
@@ -241,74 +264,283 @@ public class AdminAccountService {
         }
 
         String ruleSnapshot = toSnapshot(rule, items);
-        Map<String, String> names = accountNames();
-        List<RecordVo> result = new ArrayList<>();
-        for (SplitRuleItem item : items) {
-            long amt = Math.round(amount * (double) item.getRatio() / RATIO_TOTAL);
-            String accountId = resolveReceiverAccount(item, storeId);
-            String recId = newId("SPL");
-            SplitRecord rec = new SplitRecord();
-            rec.setId(recId);
-            rec.setOrderId(orderId);
-            rec.setRuleId(rule.getId());
-            rec.setRuleSnapshot(ruleSnapshot);
-            rec.setReceiverAccountId(accountId);
-            rec.setRatio(item.getRatio());
-            rec.setAmount(amt);
-            rec.setStatus("SUCCESS");
-            rec.setRetryCount(0);
-            rec.setCreatedAt(now);
-            splitMapper.insert(rec);
-            // 写收益账户流水并更新余额（IN, biz_type=SPLIT）
-            creditAccount(accountId, amt, "SPLIT", recId);
-            result.add(toRecordVo(rec, names));
+        long[] amounts = allocateAmounts(amount, items);
+        List<SplitRecord> pending;
+        try {
+            pending = txTemplate.execute(status -> {
+                List<SplitRecord> recs = new ArrayList<>();
+                for (int i = 0; i < items.size(); i++) {
+                    SplitRuleItem item = items.get(i);
+                    SplitRecord rec = buildRecord(orderId, rule.getId(), ruleSnapshot,
+                            "", item.getRatio(), amounts[i], now);
+                    // 账户停用/缺失属单条明细故障：落 FAILED 而非整批回滚，才能被 autoRetry / 人工补偿发现（F08）
+                    try {
+                        rec.setReceiverAccountId(resolveReceiverAccount(item, storeId));
+                    } catch (Exception e) {
+                        rec.setStatus("FAILED");
+                        rec.setFailReason(brief(e.getMessage()));
+                    }
+                    recs.add(rec);
+                }
+                recs.forEach(splitMapper::insert);
+                return recs;
+            });
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            // 并发触发唯一键兜底：返回已存在的分账记录，绝不重复入账
+            return toVos(splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                    .eq(SplitRecord::getOrderId, orderId)));
         }
-        audit("SPLIT_EXECUTE", "order", orderId, Map.of("amount", amount, "records", result.size(), "rule", rule.getId()));
-        return result;
+        if (pending == null) return List.of();
+
+        for (SplitRecord rec : pending) {
+            if ("FAILED".equals(rec.getStatus())) {
+                log.warn("分账明细账户解析失败 traceId={} recId={} orderId={} err={}",
+                        TraceContext.current(), rec.getId(), orderId, rec.getFailReason());
+                continue;
+            }
+            try {
+                txTemplate.executeWithoutResult(s -> {
+                    creditAccount(rec.getReceiverAccountId(), rec.getAmount(), "SPLIT", rec.getId());
+                    rec.setStatus("SUCCESS");
+                    rec.setFailReason(null);
+                    splitMapper.updateById(rec);
+                });
+            } catch (Exception e) {
+                rec.setStatus("FAILED");
+                rec.setFailReason(brief(e.getMessage()));
+                splitMapper.updateById(rec);
+                log.warn("分账明细入账失败 traceId={} recId={} account={} err={}",
+                        TraceContext.current(), rec.getId(), rec.getReceiverAccountId(), brief(e.getMessage()));
+            }
+        }
+        List<SplitRecord> done = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                .eq(SplitRecord::getOrderId, orderId).orderByAsc(SplitRecord::getId));
+        long failed = done.stream().filter(r -> "FAILED".equals(r.getStatus())).count();
+        audit("SPLIT_EXECUTE", "order", orderId,
+                Map.of("amount", amount, "records", done.size(), "failed", failed, "rule", rule.getId()));
+        return toVos(done);
     }
 
     // ==================== F11 异常补偿 ====================
 
-    @Transactional
     public RecordVo retry(String id) {
         SplitRecord rec = requireRecord(id);
         if (!"FAILED".equals(rec.getStatus())) throw new BizException(ErrorCode.BAD_REQUEST, "仅失败记录可重试");
         return doCompensate(rec, "RETRY");
     }
 
-    @Transactional
     public RecordVo compensate(String id) {
         SplitRecord rec = requireRecord(id);
+        // 补偿只允许失败态或超上限异常队列，禁止污染 SUCCESS 记录的 retry_count
+        if (!"FAILED".equals(rec.getStatus()) && !"EXCEPTION_QUEUE".equals(rec.getStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "仅失败或待人工处理的分账记录可补偿");
+        }
         return doCompensate(rec, "COMPENSATE");
+    }
+
+    /** 门店全额退款冲销入口 */
+    @Transactional
+    public void reverse(String orderId) {
+        reverse(orderId, Long.MAX_VALUE, "STORE_REFUND");
+    }
+
+    /**
+     * 退款冲销：按退款金额对原正向分账按比例分摊，写负向 account_ledger 并回冲余额，
+     * 同时落负向 REVERSED 分账记录，保证 accounts.balance == SUM(ledger) 在部分/全额退款后仍成立。
+     */
+    @Transactional
+    public void reverse(String orderId, long amount, String refundId) {
+        if (orderId == null || orderId.isBlank() || amount <= 0) return;
+        List<SplitRecord> positive = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                .eq(SplitRecord::getOrderId, orderId).eq(SplitRecord::getStatus, "SUCCESS")
+                .orderByAsc(SplitRecord::getId));
+        if (positive.isEmpty()) return;
+        long positiveTotal = positive.stream().mapToLong(r -> r.getAmount() == null ? 0L : r.getAmount()).sum();
+        long alreadyReversed = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                        .eq(SplitRecord::getOrderId, orderId).eq(SplitRecord::getStatus, "REVERSED"))
+                .stream().mapToLong(r -> Math.max(0, -(r.getAmount() == null ? 0L : r.getAmount()))).sum();
+        long reverseAmount = Math.min(amount, Math.max(0, positiveTotal - alreadyReversed));
+        if (reverseAmount <= 0) return;
+        long[] weights = positive.stream().mapToLong(r -> r.getAmount() == null ? 0L : r.getAmount()).toArray();
+        long[] parts = allocateByWeights(reverseAmount, weights);
+        String bizPrefix = refundId == null || refundId.isBlank() ? "REV" : refundId;
+        LocalDateTime now = LocalDateTime.now();
+        for (int i = 0; i < positive.size(); i++) {
+            if (parts[i] <= 0) continue;
+            SplitRecord src = positive.get(i);
+            String bizNo = bizPrefix + ":" + src.getId();
+            Long exists = ledgerMapper.selectCount(new LambdaQueryWrapper<AccountLedger>()
+                    .eq(AccountLedger::getBizType, "SPLIT_REVERSE").eq(AccountLedger::getBizNo, bizNo));
+            if (exists != null && exists > 0) continue;
+            creditAccount(src.getReceiverAccountId(), -parts[i], "SPLIT_REVERSE", bizNo);
+            SplitRecord rev = new SplitRecord();
+            rev.setId(newId("SR"));
+            rev.setOrderId(orderId);
+            rev.setRuleId(src.getRuleId());
+            rev.setRuleSnapshot(src.getRuleSnapshot());
+            rev.setReceiverAccountId(src.getReceiverAccountId());
+            rev.setRatio(src.getRatio());
+            rev.setAmount(-parts[i]);
+            rev.setStatus("REVERSED");
+            rev.setRetryCount(0);
+            rev.setCreatedAt(now);
+            splitMapper.insert(rev);
+        }
+        audit("SPLIT_REVERSE", "order", orderId,
+                Map.of("amount", reverseAmount, "refundId", bizPrefix));
+    }
+
+    /** 最大余数法按权重分摊金额（用于退款冲销） */
+    private long[] allocateByWeights(long total, long[] weights) {
+        int n = weights.length;
+        long sum = Arrays.stream(weights).sum();
+        long[] out = new long[n];
+        if (n == 0 || sum <= 0) return out;
+        double[] rem = new double[n];
+        long allocated = 0;
+        for (int i = 0; i < n; i++) {
+            double exact = total * (double) weights[i] / sum;
+            out[i] = (long) Math.floor(exact);
+            rem[i] = exact - out[i];
+            allocated += out[i];
+        }
+        long left = total - allocated;
+        Integer[] idx = new Integer[n];
+        for (int i = 0; i < n; i++) idx[i] = i;
+        Arrays.sort(idx, (a, b) -> Double.compare(rem[b], rem[a]));
+        for (int k = 0; k < left; k++) out[idx[k % n]] += 1;
+        return out;
     }
 
     private RecordVo doCompensate(SplitRecord rec, String action) {
         int nextRetry = (rec.getRetryCount() == null ? 0 : rec.getRetryCount()) + 1;
-        // 重建流水：仅当该 recId 尚无 SPLIT 流水时补写（避免重复入账）
-        Long exists = ledgerMapper.selectCount(new LambdaQueryWrapper<AccountLedger>()
-                .eq(AccountLedger::getBizNo, rec.getId())
-                .eq(AccountLedger::getBizType, "SPLIT"));
-        if (exists == null || exists == 0) {
-            creditAccount(rec.getReceiverAccountId(), rec.getAmount(), "SPLIT", rec.getId());
-        }
-        rec.setStatus("SUCCESS");
-        rec.setFailReason(null);
-        rec.setRetryCount(nextRetry);
-        splitMapper.updateById(rec);
-        audit("SPLIT_" + action, "split_record", rec.getId(),
-                Map.of("orderId", rec.getOrderId(), "amount", rec.getAmount(), "retryCount", nextRetry));
-        return toRecordVo(rec, accountNames());
+        return txTemplate.execute(status -> {
+            // 账户解析失败留下的 FAILED 记录：补偿时按规则重新解析账户（账户恢复 ACTIVE 后可自愈）
+            if (rec.getReceiverAccountId() == null || rec.getReceiverAccountId().isBlank()) {
+                String storeId = orderMapper.selectStoreIdById(rec.getOrderId());
+                if (storeId == null || storeId.isBlank()) {
+                    throw new BizException(ErrorCode.NOT_FOUND, "订单不存在或缺少门店归属: " + rec.getOrderId());
+                }
+                List<SplitRuleItem> items = itemMapper.selectList(new LambdaQueryWrapper<SplitRuleItem>()
+                        .eq(SplitRuleItem::getRuleId, rec.getRuleId()).orderByAsc(SplitRuleItem::getPriority));
+                SplitRuleItem matched = items.stream()
+                        .filter(it -> it.getRatio() != null && it.getRatio().equals(rec.getRatio()))
+                        .findFirst().orElse(null);
+                if (matched == null) {
+                    throw new BizException(ErrorCode.NOT_FOUND, "分账规则明细缺失，无法重解析账户: " + rec.getRuleId());
+                }
+                rec.setReceiverAccountId(resolveReceiverAccount(matched, storeId));
+            }
+            // 重建流水：仅当该 recId 尚无 SPLIT 流水时补写（避免重复入账）
+            Long exists = ledgerMapper.selectCount(new LambdaQueryWrapper<AccountLedger>()
+                    .eq(AccountLedger::getBizNo, rec.getId())
+                    .eq(AccountLedger::getBizType, "SPLIT"));
+            if (exists == null || exists == 0) {
+                creditAccount(rec.getReceiverAccountId(), rec.getAmount(), "SPLIT", rec.getId());
+            }
+            rec.setStatus("SUCCESS");
+            rec.setFailReason(null);
+            rec.setRetryCount(nextRetry);
+            // updateById 默认忽略 null 字段，需用 UpdateWrapper 显式清空补偿成功后的 fail_reason
+            splitMapper.update(rec, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<SplitRecord>()
+                    .eq(SplitRecord::getId, rec.getId())
+                    .set(SplitRecord::getStatus, "SUCCESS")
+                    .set(SplitRecord::getFailReason, null)
+                    .set(SplitRecord::getRetryCount, nextRetry)
+                    .set(SplitRecord::getReceiverAccountId, rec.getReceiverAccountId()));
+            audit("SPLIT_" + action, "split_record", rec.getId(),
+                    Map.of("orderId", rec.getOrderId(), "amount", rec.getAmount(), "retryCount", nextRetry));
+            return toRecordVo(rec, accountNames());
+        });
     }
 
-    /** 自动重试：扫描 FAILED 且 retry_count < N；超阈值视为异常队列（由 manual compensate 处理）。 */
+    /** 自动重试：逐租户注入上下文；超限转 EXCEPTION_QUEUE 并写 WARN/审计，供人工处理。 */
     @Scheduled(fixedDelayString = "${split.retry-interval-ms:60000}")
     public void autoRetry() {
-        List<SplitRecord> failed = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
-                .eq(SplitRecord::getStatus, "FAILED")
-                .lt(SplitRecord::getRetryCount, effectiveRetryLimit()));
-        for (SplitRecord rec : failed) {
-            try { doCompensate(rec, "AUTO_RETRY"); }
-            catch (Exception ignored) { /* 下一轮重试，超阈值进异常队列 */ }
+        Set<String> tenantIds = activeTenantIds();
+        if (tenantIds.isEmpty()) {
+            log.warn("分账自动重试跳过：未发现可用租户上下文 traceId={}", TraceContext.newId());
+            return;
+        }
+        long limit = effectiveRetryLimit();
+        for (String tenantId : tenantIds) {
+            runAsSystemTenant(tenantId, () -> {
+                List<SplitRecord> failed = splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                        .eq(SplitRecord::getStatus, "FAILED")
+                        .lt(SplitRecord::getRetryCount, limit));
+                for (SplitRecord rec : failed) {
+                    try {
+                        doCompensate(rec, "AUTO_RETRY");
+                    } catch (Exception e) {
+                        recordRetryFailure(rec.getId(), limit, e.getMessage());
+                    }
+                }
+                // 已超上限但仍在 FAILED 的记录统一转人工队列
+                splitMapper.selectList(new LambdaQueryWrapper<SplitRecord>()
+                                .eq(SplitRecord::getStatus, "FAILED")
+                                .ge(SplitRecord::getRetryCount, limit))
+                        .forEach(rec -> markExceptionQueue(rec, rec.getFailReason()));
+            });
+        }
+    }
+
+    /**
+     * 自动重试失败计数：以数据库当前 retry_count 为准递增。
+     * doCompensate 事务回滚仅回滚数据库，传入的 rec 内存对象可能已被修改，
+     * 直接使用该对象会重复累加导致跳号（实际重试次数少于配置上限）。
+     */
+    private void recordRetryFailure(String recId, long limit, String errMsg) {
+        SplitRecord fresh = splitMapper.selectById(recId);
+        if (fresh == null || !"FAILED".equals(fresh.getStatus())) return;
+        int next = (fresh.getRetryCount() == null ? 0 : fresh.getRetryCount()) + 1;
+        fresh.setRetryCount(next);
+        fresh.setFailReason(brief(errMsg));
+        if (next >= limit) {
+            markExceptionQueue(fresh, errMsg);
+        } else {
+            splitMapper.updateById(fresh);
+            log.warn("分账自动重试失败 traceId={} recId={} orderId={} retryCount={} err={}",
+                    TraceContext.current(), recId, fresh.getOrderId(), next, fresh.getFailReason());
+        }
+    }
+
+    private void markExceptionQueue(SplitRecord rec, String reason) {
+        if (!"FAILED".equals(rec.getStatus())) return;
+        rec.setStatus("EXCEPTION_QUEUE");
+        rec.setFailReason(brief(reason == null ? "自动重试超限，需人工处理" : reason));
+        splitMapper.updateById(rec);
+        log.warn("分账超上限转人工 traceId={} recId={} orderId={} retryCount={} reason={}",
+                TraceContext.current(), rec.getId(), rec.getOrderId(), rec.getRetryCount(), rec.getFailReason());
+        audit("SPLIT_MANUAL_REVIEW", "split_record", rec.getId(),
+                Map.of("orderId", rec.getOrderId(), "retryCount", rec.getRetryCount(),
+                        "reason", rec.getFailReason() == null ? "" : rec.getFailReason()));
+    }
+
+    /** 扫描启用租户；sys_tenant 为空时兼容从业务表提取实际租户（如 T001），杜绝空租户查询。 */
+    private Set<String> activeTenantIds() {
+        Set<String> ids = new LinkedHashSet<>();
+        try {
+            tenantMapper.selectList(new LambdaQueryWrapper<SysTenant>().eq(SysTenant::getStatus, 1))
+                    .forEach(t -> ids.add(t.getId()));
+        } catch (Exception ignored) { /* 兼容 sys_tenant 表未初始化的环境 */ }
+        try {
+            jdbcTemplate.queryForList("SELECT DISTINCT tenant_id FROM accounts WHERE tenant_id IS NOT NULL AND tenant_id <> ''", String.class)
+                    .forEach(ids::add);
+        } catch (Exception ignored) { /* 不影响主流程 */ }
+        return ids;
+    }
+
+    private void runAsSystemTenant(String tenantId, Runnable task) {
+        StoreStaff system = new StoreStaff();
+        system.setId("SYSTEM");
+        system.setTenantId(tenantId);
+        system.setPortal("ADMIN");
+        system.setStatus(1);
+        AuthContext.set(system);
+        try {
+            task.run();
+        } finally {
+            AuthContext.clear();
         }
     }
 
@@ -324,24 +556,32 @@ public class AdminAccountService {
                         .eq(SplitRecord::getStatus, "SUCCESS")
                         .ge(SplitRecord::getCreatedAt, todayStart))
                 .stream().mapToLong(r -> r.getAmount() == null ? 0L : r.getAmount()).sum();
-        long pending = splitMapper.selectCount(new LambdaQueryWrapper<SplitRecord>()
+        long retrying = splitMapper.selectCount(new LambdaQueryWrapper<SplitRecord>()
                 .eq(SplitRecord::getStatus, "FAILED"));
-        return new OverviewVo(mainBalance, subCount, todaySplit, pending);
+        long manualReview = splitMapper.selectCount(new LambdaQueryWrapper<SplitRecord>()
+                .eq(SplitRecord::getStatus, "EXCEPTION_QUEUE"));
+        return new OverviewVo(mainBalance, subCount, todaySplit, retrying + manualReview, retrying, manualReview);
     }
 
     // ==================== 内部工具 ====================
 
-    /** 收益账户入账：balance_after 逐笔快照，禁止直接改余额（先算新余额，写流水，再更新账户）。 */
-    private void creditAccount(String accountId, long amount, String bizType, String bizNo) {
-        Account a = accountMapper.selectById(accountId);
+    /** 收益账户入账/冲销：SELECT FOR UPDATE 行锁 + balance_after 逐笔快照，禁止并发丢失更新。 */
+    private void creditAccount(String accountId, long delta, String bizType, String bizNo) {
+        Account a = accountMapper.selectOne(new LambdaQueryWrapper<Account>()
+                .eq(Account::getId, accountId).last("FOR UPDATE"));
         if (a == null) throw new BizException(ErrorCode.NOT_FOUND, "收益账户不存在: " + accountId);
+        // 正向分账禁止入停用账户；负向冲销仍允许回冲历史余额，避免退款卡死
+        if (delta > 0 && !"ACTIVE".equals(a.getStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "收益账户已停用，入账失败: " + accountId);
+        }
         long before = a.getBalance() == null ? 0L : a.getBalance();
-        long after = before + amount;
+        long after = before + delta;
+        if (after < 0) throw new BizException(ErrorCode.BAD_REQUEST, "收益账户余额不足，冲销失败: " + accountId);
         AccountLedger ledger = new AccountLedger();
         ledger.setId(newId("LG"));
         ledger.setAccountId(accountId);
-        ledger.setDirection("IN");
-        ledger.setAmount(amount);
+        ledger.setDirection(delta >= 0 ? "IN" : "OUT");
+        ledger.setAmount(Math.abs(delta));
         ledger.setBalanceAfter(after);
         ledger.setBizType(bizType);
         ledger.setBizNo(bizNo);
@@ -438,16 +678,79 @@ public class AdminAccountService {
         }
     }
 
+    /** 规则快照用 Jackson 序列化，避免规则名含引号/反斜杠生成非法 JSON */
     private String toSnapshot(SplitRule rule, List<SplitRuleItem> items) {
-        StringBuilder sb = new StringBuilder("{\"rule\":\"").append(rule.getName()).append("\",\"items\":[");
-        for (int i = 0; i < items.size(); i++) {
-            SplitRuleItem it = items.get(i);
-            if (i > 0) sb.append(',');
-            sb.append("{\"type\":\"").append(it.getReceiverType()).append("\",\"ratio\":")
-                    .append(it.getRatio()).append(",\"accountId\":\"")
-                    .append(it.getAccountId() == null ? "" : it.getAccountId()).append("\"}");
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("rule", rule.getName());
+        snapshot.put("ruleId", rule.getId());
+        List<Map<String, Object>> details = items.stream().map(it -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", it.getReceiverType());
+            m.put("ratio", it.getRatio());
+            m.put("accountId", it.getAccountId() == null ? "" : it.getAccountId());
+            return m;
+        }).toList();
+        snapshot.put("items", details);
+        try {
+            return objectMapper.writeValueAsString(snapshot);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.SERVER_ERROR, "分账规则快照序列化失败");
         }
-        return sb.append("]}").toString();
+    }
+
+    /** 最大余数法分配尾差，强制 sum(amounts) == total，杜绝小额订单 0/0/0 资金丢失 */
+    private long[] allocateAmounts(long total, List<SplitRuleItem> items) {
+        int n = items.size();
+        long[] amounts = new long[n];
+        double[] remainders = new double[n];
+        long allocated = 0;
+        for (int i = 0; i < n; i++) {
+            double exact = total * (double) (items.get(i).getRatio() == null ? 0 : items.get(i).getRatio()) / RATIO_TOTAL;
+            amounts[i] = (long) Math.floor(exact);
+            remainders[i] = exact - amounts[i];
+            allocated += amounts[i];
+        }
+        long left = total - allocated;
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Arrays.sort(order, (a, b) -> {
+            int cmp = Double.compare(remainders[b], remainders[a]);
+            return cmp != 0 ? cmp : Integer.compare(
+                    items.get(a).getPriority() == null ? 0 : items.get(a).getPriority(),
+                    items.get(b).getPriority() == null ? 0 : items.get(b).getPriority());
+        });
+        for (int k = 0; k < Math.abs(left); k++) {
+            amounts[order[k % n]] += left > 0 ? 1 : -1;
+        }
+        long check = Arrays.stream(amounts).sum();
+        if (check != total) throw new BizException(ErrorCode.SERVER_ERROR, "分账金额分配校验失败");
+        return amounts;
+    }
+
+    private SplitRecord buildRecord(String orderId, String ruleId, String snapshot,
+                                    String accountId, int ratio, long amount, LocalDateTime now) {
+        SplitRecord rec = new SplitRecord();
+        rec.setId(newId("SPL"));
+        rec.setOrderId(orderId);
+        rec.setRuleId(ruleId);
+        rec.setRuleSnapshot(snapshot);
+        rec.setReceiverAccountId(accountId);
+        rec.setRatio(ratio);
+        rec.setAmount(amount);
+        rec.setStatus("PENDING");
+        rec.setRetryCount(0);
+        rec.setCreatedAt(now);
+        return rec;
+    }
+
+    private List<RecordVo> toVos(List<SplitRecord> records) {
+        Map<String, String> names = accountNames();
+        return records.stream().map(r -> toRecordVo(r, names)).toList();
+    }
+
+    private String brief(String v) {
+        if (v == null) return "";
+        return v.length() > 240 ? v.substring(0, 240) : v;
     }
 
     private Map<String, String> accountNames() {

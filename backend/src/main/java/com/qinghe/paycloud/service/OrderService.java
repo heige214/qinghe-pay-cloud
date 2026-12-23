@@ -5,24 +5,34 @@ import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
 import com.qinghe.paycloud.common.TimeUtil;
+import com.qinghe.paycloud.common.TraceContext;
 import com.qinghe.paycloud.config.AlipayProperties;
 import com.qinghe.paycloud.dto.StoreDtos.AlipayQrVo;
 import com.qinghe.paycloud.dto.StoreDtos.CreateOrderReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderItemReq;
 import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
 import com.qinghe.paycloud.dto.StoreDtos.RefundReq;
+import com.qinghe.paycloud.entity.Channel;
+import com.qinghe.paycloud.entity.ChannelLog;
 import com.qinghe.paycloud.entity.Member;
 import com.qinghe.paycloud.entity.MemberLog;
+import com.qinghe.paycloud.entity.OrderEvent;
 import com.qinghe.paycloud.entity.OrderItem;
 import com.qinghe.paycloud.entity.Payment;
 import com.qinghe.paycloud.entity.Product;
 import com.qinghe.paycloud.entity.ProductStore;
+import com.qinghe.paycloud.entity.Refund;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.Store;
 import com.qinghe.paycloud.entity.StoreOrder;
 import com.qinghe.paycloud.entity.StoreStaff;
 import com.qinghe.paycloud.gateway.AlipayGateway;
+import com.qinghe.paycloud.gateway.AlipaySandboxGateway;
+import com.qinghe.paycloud.mapper.ChannelLogMapper;
+import com.qinghe.paycloud.mapper.ChannelMapper;
 import com.qinghe.paycloud.mapper.MemberLogMapper;
+import com.qinghe.paycloud.mapper.OrderEventMapper;
+import com.qinghe.paycloud.mapper.RefundMapper;
 import com.qinghe.paycloud.mapper.MemberMapper;
 import com.qinghe.paycloud.mapper.OrderItemMapper;
 import com.qinghe.paycloud.mapper.PaymentMapper;
@@ -31,8 +41,13 @@ import com.qinghe.paycloud.mapper.ProductStoreMapper;
 import com.qinghe.paycloud.mapper.ShiftMapper;
 import com.qinghe.paycloud.mapper.StoreMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
@@ -43,6 +58,8 @@ import java.util.Map;
 
 @Service
 public class OrderService {
+
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
     private final StoreOrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
@@ -58,13 +75,24 @@ public class OrderService {
     private final AlipayGateway alipayGateway;
     private final AlipayProperties alipayProperties;
     private final TransactionTemplate txTemplate;
+    private final ChannelRouteDecisionService routeDecisionService;
+    private final ChannelMetricsService channelMetricsService;
+    private final JdbcTemplate jdbcTemplate;
+    private final ChannelLogMapper channelLogMapper;
+    private final AdminAccountService accountService;
+    private final ChannelMapper channelMapper;
+    private final RefundMapper refundMapper;
+    private final OrderEventMapper orderEventMapper;
 
     public OrderService(StoreOrderMapper orderMapper, OrderItemMapper orderItemMapper,
                         ProductMapper productMapper, ProductStoreMapper productStoreMapper, MemberMapper memberMapper,
                         MemberLogMapper memberLogMapper, StoreMapper storeMapper,
                         ShiftMapper shiftMapper, OrderAssembler assembler, AuditService auditService,
                         PaymentMapper paymentMapper, AlipayGateway alipayGateway, AlipayProperties alipayProperties,
-                        TransactionTemplate txTemplate) {
+                        TransactionTemplate txTemplate, ChannelRouteDecisionService routeDecisionService,
+                        ChannelMetricsService channelMetricsService, JdbcTemplate jdbcTemplate,
+                        ChannelLogMapper channelLogMapper, AdminAccountService accountService,
+                        ChannelMapper channelMapper, RefundMapper refundMapper, OrderEventMapper orderEventMapper) {
         this.orderMapper = orderMapper;
         this.orderItemMapper = orderItemMapper;
         this.productMapper = productMapper; this.productStoreMapper = productStoreMapper;
@@ -78,6 +106,14 @@ public class OrderService {
         this.alipayGateway = alipayGateway;
         this.alipayProperties = alipayProperties;
         this.txTemplate = txTemplate;
+        this.routeDecisionService = routeDecisionService;
+        this.channelMetricsService = channelMetricsService;
+        this.jdbcTemplate = jdbcTemplate;
+        this.channelLogMapper = channelLogMapper;
+        this.accountService = accountService;
+        this.channelMapper = channelMapper;
+        this.refundMapper = refundMapper;
+        this.orderEventMapper = orderEventMapper;
     }
 
     /** 本店流水：仅店长可查看 */
@@ -104,10 +140,19 @@ public class OrderService {
                     d.member() == null ? "会员储值支付需先识别会员" : "会员储值余额不足");
         }
 
-        StoreOrder order = newOrder(d, staff, "SUCCESS", null);
+        // 03 渠道中心记账式路由决策：命中已启用渠道时落 channel_id 与订单快照；
+        // 无匹配渠道保持原有记账行为，不阻断收银台下单；所有决策仅对新订单生效。
+        ChannelRouteDecisionService.RouteDecision decision = routeDecisionService.decideLedger(
+                staff.getTenantId(), d.amount(), d.method(), "POS");
+        String channelId = decision == null ? null : decision.primaryChannelId();
+        StoreOrder order = newOrder(d, staff, "SUCCESS", channelId);
         orderMapper.insert(order);
         insertItems(d, staff, order.getId());
-        insertPayment(d, staff, order.getId(), "SUCCESS", null);
+        insertPayment(d, staff, order.getId(), "SUCCESS", channelId);
+        if (decision != null) {
+            routeDecisionService.recordDecision(order.getId(), staff.getTenantId(), decision);
+            channelMetricsService.record(staff.getTenantId(), channelId, true, 0, false);
+        }
 
         if ("balance".equals(d.method()) && d.member() != null) {
             long balanceAfter = d.member().getBalance() - d.amount();
@@ -128,6 +173,23 @@ public class OrderService {
             log.setCreatedAt(d.now());
             memberLogMapper.insert(log);
         }
+        // 订单落库提交后统一触发 04 分账（与支付宝回调共用 execute 幂等入口）；
+        // 分账失败不回滚已收款订单，后台 splitStatus 由 split_records 实际状态派生为待分账/失败。
+        Runnable splitTask = () -> {
+            try {
+                accountService.execute(order.getId(), order.getAmount());
+            } catch (Exception e) {
+                log.warn("收款成功后触发分账失败 orderId={} traceId={} err={}",
+                        order.getId(), TraceContext.current(), e.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { splitTask.run(); }
+            });
+        } else {
+            splitTask.run();
+        }
         return assembler.toVo(order);
     }
 
@@ -138,13 +200,33 @@ public class OrderService {
         if (!"alipay_qr".equals(d.method())) {
             throw new BizException(10001, "仅支付宝扫码支持预下单");
         }
+        // 03 渠道中心真实决策：按已启用规则与通道顺序选择已接入真实网关的通道，并记录订单快照
+        String channelId = alipayProperties.getChannelId();
+        ChannelRouteDecisionService.RouteDecision decision =
+                routeDecisionService.decideForLive(staff.getTenantId(), d.amount(), d.method(), "POS");
+        if (!channelId.equals(decision.primaryChannelId())) {
+            routeDecisionService.recordFailover(staff.getTenantId(), decision.primaryChannelId(),
+                    "当前收银台仅接入支付宝当面付网关");
+            throw new BizException(10001, "路由决策通道 " + decision.primaryChannelId()
+                    + " 无对应真实支付网关，当前仅支持支付宝当面付");
+        }
         String subject = "青禾支付云 · " + d.orderNo();
-        String qrCode = alipayGateway.createQrCode(d.orderNo(), d.amount(), subject);
+        long started = System.nanoTime();
+        String qrCode;
+        try {
+            qrCode = alipayGateway.createQrCode(d.orderNo(), d.amount(), subject);
+        } catch (BizException e) {
+            String subCode = e instanceof AlipaySandboxGateway.AliBizException ali ? ali.subCode() : "";
+            recordPreorderFail(staff.getTenantId(), subCode, e.getMessage(),
+                    Math.max(0, (System.nanoTime() - started) / 1_000_000));
+            throw e;
+        }
         StoreOrder order = txTemplate.execute(status -> {
-            StoreOrder created = newOrder(d, staff, "PENDING", alipayProperties.getChannelId());
+            StoreOrder created = newOrder(d, staff, "PENDING", channelId);
             orderMapper.insert(created);
             insertItems(d, staff, created.getId());
-            insertPayment(d, staff, created.getId(), "PENDING", alipayProperties.getChannelId());
+            insertPayment(d, staff, created.getId(), "PENDING", channelId);
+            routeDecisionService.recordDecision(created.getId(), staff.getTenantId(), decision);
             return created;
         });
         return new AlipayQrVo(assembler.toVo(order), qrCode, alipayProperties.getQrExpireSeconds());
@@ -161,6 +243,13 @@ public class OrderService {
         order.setMemberId(d.member() == null ? null : d.member().getId());
         order.setSubtotal(d.subtotal());
         order.setDiscount(d.discount());
+        order.setReceivableAmount(d.subtotal() - d.discount());
+        long feeRate = 0;
+        if (channelId != null && !channelId.isBlank()) {
+            Channel ch = channelMapper.selectById(channelId);
+            if (ch != null && ch.getFeeRate() != null) feeRate = ch.getFeeRate();
+        }
+        order.setFeeAmount(Math.round(d.amount() * (double) feeRate / 10000.0));
         order.setAmount(d.amount());
         order.setPayMethod(d.dbMethod());
         order.setStatus(status);
@@ -201,6 +290,38 @@ public class OrderService {
         paymentMapper.insert(payment);
     }
 
+    /** 数据库行锁原子递增订单序号，彻底消除 selectCount+1 并发碰撞 out_trade_no 的风险 */
+    private String nextOrderNo(String tenantId, LocalDateTime now) {
+        String compactDate = TimeUtil.compactDate(now.toLocalDate());
+        jdbcTemplate.update("INSERT INTO order_no_seq (tenant_id, stat_date, next_val) VALUES (?, ?, 1) "
+                + "ON DUPLICATE KEY UPDATE next_val = next_val + 1", tenantId, compactDate);
+        Long seq = jdbcTemplate.queryForObject(
+                "SELECT next_val FROM order_no_seq WHERE tenant_id = ? AND stat_date = ?",
+                Long.class, tenantId, compactDate);
+        return "QH" + compactDate + String.format("%04d", seq == null ? 1L : seq);
+    }
+
+    /** 预下单失败结构化埋点：sub_code + 耗时 + traceId 写入 channel_logs，便于运维定位 */
+    private void recordPreorderFail(String tenantId, String subCode, String message, long elapsedMs) {
+        try {
+            ChannelLog cl = new ChannelLog();
+            cl.setId(TimeUtil.newId("cl"));
+            cl.setTenantId(tenantId);
+            cl.setChannelId(alipayProperties.getChannelId());
+            cl.setLevel("WARN");
+            cl.setEventType("CHANNEL_PREORDER_FAIL");
+            cl.setResponseMs((int) Math.min(elapsedMs, Integer.MAX_VALUE));
+            cl.setTraceId(TraceContext.current());
+            String content = "sub_code=" + (subCode == null || subCode.isBlank() ? "-" : subCode)
+                    + " traceId=" + TraceContext.current() + " msg=" + (message == null ? "" : message);
+            cl.setContent(content.length() > 500 ? content.substring(0, 500) : content);
+            cl.setCreatedAt(LocalDateTime.now());
+            channelLogMapper.insert(cl);
+        } catch (Exception e) {
+            log.warn("渠道预下单失败日志写入异常 traceId={} err={}", TraceContext.current(), e.getMessage());
+        }
+    }
+
     /** 订单校验与服务端计价，被普通下单与支付宝预下单共用 */
     private OrderDraft buildDraft(CreateOrderReq req, StoreStaff staff) {
         if (req == null || req.items() == null || req.items().isEmpty()) {
@@ -231,10 +352,7 @@ public class OrderService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        String orderNoPrefix = "QH" + TimeUtil.compactDate(now.toLocalDate());
-        Long todayCount = orderMapper.selectCount(new LambdaQueryWrapper<StoreOrder>()
-                .likeRight(StoreOrder::getOrderNo, orderNoPrefix));
-        String orderNo = orderNoPrefix + String.format("%04d", (todayCount == null ? 0 : todayCount) + 1);
+        String orderNo = nextOrderNo(staff.getTenantId(), now);
 
         long subtotal = 0;
         List<Product> products = new ArrayList<>();
@@ -280,7 +398,7 @@ public class OrderService {
                               List<Product> products, List<Integer> qtys, LocalDateTime now) {
     }
 
-    /** 退款：仅店长；储值支付原路退回余额并记流水 */
+    /** 退款：仅店长；支付宝扫码原路退款，储值退回余额，并统一写退款单、事件与分账负向冲销 */
     @Transactional
     public OrderVo refund(String orderId, RefundReq req) {
         StoreStaff staff = AuthContext.require();
@@ -294,6 +412,12 @@ public class OrderService {
         }
         LocalDateTime now = LocalDateTime.now();
         String reason = req != null && req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "店长退款";
+        long amount = order.getAmount() == null ? 0L : order.getAmount();
+        // 支付宝扫码原路退款优先执行；out_request_no 由单号+金额构成，网关重复调用幂等
+        String alipayRefundId = null;
+        if ("ALIPAY_QR".equals(order.getPayMethod())) {
+            alipayRefundId = alipayGateway.refund(order.getOrderNo(), order.getTradeNo(), amount, reason);
+        }
         order.setStatus("REFUNDED");
         order.setRefundAt(now);
         order.setRefundBy(staff.getId());
@@ -303,7 +427,7 @@ public class OrderService {
         if ("BALANCE".equals(order.getPayMethod()) && order.getMemberId() != null) {
             Member member = memberMapper.selectById(order.getMemberId());
             if (member != null) {
-                long balanceAfter = member.getBalance() + order.getAmount();
+                long balanceAfter = member.getBalance() + amount;
                 member.setBalance(balanceAfter);
                 memberMapper.updateById(member);
                 MemberLog log = new MemberLog();
@@ -311,7 +435,7 @@ public class OrderService {
                 log.setStoreId(staff.getStoreId());
                 log.setMemberId(member.getId());
                 log.setType("REFUND_REVERSE");
-                log.setAmount(order.getAmount());
+                log.setAmount(amount);
                 log.setBalanceAfter(balanceAfter);
                 log.setOrderId(order.getId());
                 log.setNote("退款 · " + order.getOrderNo());
@@ -330,8 +454,35 @@ public class OrderService {
                         paymentMapper.updateById(p);
                     }
                 });
+
+        Refund refund = new Refund();
+        refund.setId(TimeUtil.newId("RF"));
+        refund.setTenantId(order.getTenantId());
+        refund.setOrderId(order.getId());
+        refund.setStoreId(order.getStoreId());
+        refund.setAmount(amount);
+        refund.setReason(alipayRefundId == null ? reason : reason + "（支付宝退款单 " + alipayRefundId + "）");
+        refund.setStatus("SUCCESS");
+        refund.setOperatorId(staff.getId());
+        refund.setCreatedAt(now);
+        refundMapper.insert(refund);
+
+        OrderEvent event = new OrderEvent();
+        event.setId(TimeUtil.newId("ev"));
+        event.setTenantId(order.getTenantId());
+        event.setOrderId(order.getId());
+        event.setEventType("REFUND");
+        event.setStatusCode("REFUNDED");
+        event.setDescription("退款 " + amount + " 分，退款单 " + refund.getId() + "，操作人 " + staff.getId()
+                + (alipayRefundId == null ? "" : "，支付宝退款单 " + alipayRefundId));
+        event.setCreatedAt(now);
+        orderEventMapper.insert(event);
+
+        // 统一冲销分账记录与收益账户负向流水
+        accountService.reverse(order.getId());
         auditService.record("REFUND", "order", order.getId(),
-                Map.of("orderNo", order.getOrderNo(), "amount", order.getAmount()));
+                Map.of("orderNo", order.getOrderNo(), "amount", amount, "refundId", refund.getId(),
+                        "alipayRefundId", alipayRefundId == null ? "" : alipayRefundId));
         return assembler.toVo(order);
     }
 }

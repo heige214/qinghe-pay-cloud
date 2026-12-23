@@ -1,6 +1,5 @@
 package com.qinghe.paycloud.common;
 
-import java.util.UUID;
 
 /**
  * 统一响应信封：{ code, message, data, traceId }，code = 0 表示成功。
@@ -35,7 +34,7 @@ public class Result<T> {
     }
 
     private static String traceId() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        return TraceContext.current();
     }
 
     public int getCode() {
