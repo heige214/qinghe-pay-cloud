@@ -43,6 +43,7 @@ public class AdminAccountService {
     private final SplitRuleItemMapper itemMapper;
     private final SplitRecordMapper splitMapper;
     private final StoreOrderMapper orderMapper;
+    private final RefundMapper refundMapper;
     private final AuditService auditService;
     private final SysTenantMapper tenantMapper;
     private final ObjectMapper objectMapper;
@@ -55,6 +56,7 @@ public class AdminAccountService {
     public AdminAccountService(AccountMapper accountMapper, AccountLedgerMapper ledgerMapper,
                                SplitRuleMapper ruleMapper, SplitRuleItemMapper itemMapper,
                                SplitRecordMapper splitMapper, StoreOrderMapper orderMapper,
+                               RefundMapper refundMapper,
                                AuditService auditService, SysTenantMapper tenantMapper, ObjectMapper objectMapper,
                                JdbcTemplate jdbcTemplate, TransactionTemplate txTemplate) {
         this.accountMapper = accountMapper;
@@ -63,6 +65,7 @@ public class AdminAccountService {
         this.itemMapper = itemMapper;
         this.splitMapper = splitMapper;
         this.orderMapper = orderMapper;
+        this.refundMapper = refundMapper;
         this.auditService = auditService;
         this.tenantMapper = tenantMapper;
         this.objectMapper = objectMapper;
@@ -241,9 +244,12 @@ public class AdminAccountService {
      * 再逐条在独立事务内入账；单条失败落 FAILED + fail_reason，允许部分成功、部分失败，
      * 由 autoRetry / 人工补偿继续处理，不再整段回滚导致「FAILED 永不产生」。
      */
-    public List<RecordVo> execute(String orderId, long amount) {
+    public List<RecordVo> execute(String orderId) {
         if (orderId == null || orderId.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "订单ID不能为空");
-        if (amount < 0) throw new BizException(ErrorCode.BAD_REQUEST, "金额必须非负（分）");
+        StoreOrder pre = orderMapper.selectById(orderId);
+        if (pre == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
+        // 服务端强校验订单状态与净额：仅 SUCCESS/PARTIAL_REFUNDED 且未全额退款可分账，金额按实付-已退款计算
+        long amount = splitBaseAmount(pre);
         List<SplitRecord> existing = splitMapper.selectList(
                 new LambdaQueryWrapper<SplitRecord>().eq(SplitRecord::getOrderId, orderId));
         if (!existing.isEmpty()) return toVos(existing);
@@ -253,10 +259,13 @@ public class AdminAccountService {
             if (o == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
             return o;
         });
+        if (locked == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在: " + orderId);
+        amount = splitBaseAmount(locked);
         String storeId = locked.getStoreId();
         if (storeId == null || storeId.isBlank()) {
             throw new BizException(ErrorCode.NOT_FOUND, "订单不存在或缺少门店归属: " + orderId);
         }
+        final long splitAmount = amount;
 
         // F15：按订单业务类型（pay_method）与主体范围（tenant/store）匹配规则，精确维度优先于 ALL
         LocalDateTime now = LocalDateTime.now();
@@ -278,7 +287,7 @@ public class AdminAccountService {
         if (items.isEmpty()) throw new BizException(ErrorCode.NOT_FOUND, "规则无明细项");
 
         String ruleSnapshot = toSnapshot(rule, items);
-        long[] amounts = allocateAmounts(amount, items);
+        long[] amounts = allocateAmounts(splitAmount, items);
         List<SplitRecord> pending;
         try {
             pending = txTemplate.execute(status -> {
@@ -331,8 +340,32 @@ public class AdminAccountService {
                 .eq(SplitRecord::getOrderId, orderId).orderByAsc(SplitRecord::getId));
         long failed = done.stream().filter(r -> "FAILED".equals(r.getStatus())).count();
         audit("SPLIT_EXECUTE", "order", orderId,
-                Map.of("amount", amount, "records", done.size(), "failed", failed, "rule", rule.getId()));
+                Map.of("amount", splitAmount, "records", done.size(), "failed", failed, "rule", rule.getId()));
         return toVos(done);
+    }
+
+    /** 兼容旧签名：分账金额一律按订单实付/已退款净额由服务端计算，入参 amount 忽略。 */
+    public List<RecordVo> execute(String orderId, long ignoredAmount) {
+        return execute(orderId);
+    }
+
+    /** 分账基数校验：仅 SUCCESS/PARTIAL_REFUNDED 且未全额退款订单；金额=实付-已退款(DONE/SUCCESS)。 */
+    private long splitBaseAmount(StoreOrder o) {
+        String st = o.getStatus() == null ? "" : o.getStatus();
+        if (!"SUCCESS".equals(st) && !"PARTIAL_REFUNDED".equals(st)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "仅支付成功或部分退款的订单可分账（当前状态：" + (st.isEmpty() ? "UNKNOWN" : st) + "）");
+        }
+        long paid = o.getAmount() == null ? 0L : o.getAmount();
+        long refunded = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
+                        .eq(Refund::getOrderId, o.getId())
+                        .in(Refund::getStatus, "DONE", "SUCCESS"))
+                .stream().mapToLong(r -> r.getAmount() == null ? 0L : r.getAmount()).sum();
+        long net = paid - refunded;
+        if (net <= 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "订单已全额退款，无可分账金额");
+        }
+        return net;
     }
 
     // ==================== F11 异常补偿 ====================

@@ -339,8 +339,10 @@ async function doBatchCreate() {
 }
 async function doApprove(p: TransferDetailVo) {
   if (!window.confirm(`确认通过「${p.payeeName}」¥${(p.amount / 100).toFixed(2)} 的第 ${p.currentLevel} 级审批？`)) return
+  const comment = window.prompt('请填写审批意见（选填，留空默认「同意」）：', '同意')
+  if (comment === null) return
   try {
-    await transferApi.approve(p.id, '', newIdemKey())
+    await transferApi.approve(p.id, comment.trim(), newIdemKey())
     const last = p.currentLevel >= p.maxLevel
     showSeal('审批通过')
     flash(last ? '已通过末级审批，已进入执行队列' : `已通过第 ${p.currentLevel} 级审批，流转下一级`)

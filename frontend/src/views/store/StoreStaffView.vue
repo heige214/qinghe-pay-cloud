@@ -59,10 +59,10 @@
                   <button
                     v-if="terminal.isManager && s.level !== 'manager' && s.status === 'active'"
                     class="sv-btn sm"
-                    :disabled="!!terminal.currentShift.cashierId"
-                    :title="!terminal.currentShift.cashierId ? '设为当班并开启新班次' : s.id === terminal.currentShift.cashierId ? '当前已是当班收银员' : `当前班次（${terminal.currentShift.cashierName}）尚未交班，需先由当班收银员确认交班`"
+                    :disabled="!!terminal.currentShift.cashierId && !terminal.isCrossDayShift"
+                    :title="!terminal.currentShift.cashierId ? '设为当班并开启新班次' : terminal.isCrossDayShift ? `存在跨日未交班班次（${terminal.currentShift.cashierName}），点击将自动归档原班次并开启今日新班次` : s.id === terminal.currentShift.cashierId ? '当前已是当班收银员' : `当前班次（${terminal.currentShift.cashierName}）尚未交班，需先由当班收银员确认交班`"
                     @click="onSetDuty(s)"
-                  >{{ s.id === terminal.currentShift.cashierId ? '当班中' : '设为当班' }}</button>
+                  >{{ terminal.isCrossDayShift ? '重新开班' : s.id === terminal.currentShift.cashierId ? '当班中' : '设为当班' }}</button>
                   <button
                     v-if="terminal.isManager && s.level !== 'manager'"
                     class="sv-btn sm"

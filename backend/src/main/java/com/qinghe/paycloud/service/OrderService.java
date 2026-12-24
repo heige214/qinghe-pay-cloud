@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.qinghe.paycloud.auth.AuthContext;
 import com.qinghe.paycloud.common.AuditService;
 import com.qinghe.paycloud.common.BizException;
+import com.qinghe.paycloud.common.ErrorCode;
 import com.qinghe.paycloud.common.TimeUtil;
 import com.qinghe.paycloud.common.TraceContext;
 import com.qinghe.paycloud.config.AlipayProperties;
@@ -152,6 +153,9 @@ public class OrderService {
         if (decision != null) {
             routeDecisionService.recordDecision(order.getId(), staff.getTenantId(), decision);
             channelMetricsService.record(staff.getTenantId(), channelId, true, 0, false);
+        } else {
+            // 明确离线/未归因口径：不伪造渠道，但必须留下路由事件，避免订单详情与渠道统计口径不清
+            routeDecisionService.recordOffline(order.getId(), staff.getTenantId(), d.method());
         }
 
         if ("balance".equals(d.method()) && d.member() != null) {
@@ -177,7 +181,7 @@ public class OrderService {
         // 分账失败不回滚已收款订单，后台 splitStatus 由 split_records 实际状态派生为待分账/失败。
         Runnable splitTask = () -> {
             try {
-                accountService.execute(order.getId(), order.getAmount());
+                accountService.execute(order.getId());
             } catch (Exception e) {
                 log.warn("收款成功后触发分账失败 orderId={} traceId={} err={}",
                         order.getId(), TraceContext.current(), e.getMessage());
@@ -342,6 +346,12 @@ public class OrderService {
         if (activeShift == null) {
             throw new BizException(30010, "当前未开班，请店长先指定当班收银员");
         }
+        // 班次按自然日隔离：跨日未交班次必须禁止继续收款，避免当日订单混入历史班次汇总
+        if (activeShift.getStartedAt() != null
+                && activeShift.getStartedAt().toLocalDate().isBefore(LocalDate.now())) {
+            throw new BizException(30040, "存在跨日未交班班次（" + TimeUtil.fmt(activeShift.getStartedAt())
+                    + " 开班），请先由当班收银员确认交班，或由店长在「本店店员」重新指定当班收银员后再收款");
+        }
         if (!activeShift.getCashierId().equals(staff.getId())) {
             throw new BizException(30011, "当前登录人不是当班收银员，暂不可开单");
         }
@@ -413,6 +423,11 @@ public class OrderService {
         LocalDateTime now = LocalDateTime.now();
         String reason = req != null && req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "店长退款";
         long amount = order.getAmount() == null ? 0L : order.getAmount();
+        // R7：单笔 >500 元退款须由具备 refund:approve 的财务人员在管理后台复核，门店端明确引导不保留死路
+        if (amount > 50000L && !staff.hasPermission("refund:approve")) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "单笔退款超过 500 元需后台财务复核，请由财务总监/CFO 在管理后台交易中心发起退款（当前账号缺少 refund:approve 权限）");
+        }
         // 支付宝扫码原路退款优先执行；out_request_no 由单号+金额构成，网关重复调用幂等
         String alipayRefundId = null;
         if ("ALIPAY_QR".equals(order.getPayMethod())) {

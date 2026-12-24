@@ -123,7 +123,7 @@ public class AdminOrderService {
                     o.getChannelId(), payMethod(o.getPayMethod()),
                     nvl(o.getSubtotal()), nvl(o.getDiscount()), nvl(o.getAmount()), feeOf(o),
                     displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
-                    splitStatus(o.getId(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
+                    splitStatus(o.getStatus(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
                     o.getMemberId() == null ? null : memberNames.get(o.getMemberId()),
                     staffNames.getOrDefault(o.getCashierId(), null),
                     TimeUtil.fmt(o.getCreatedAt())
@@ -141,9 +141,9 @@ public class AdminOrderService {
 
     /** 订单详情：基础信息 + 商品项 + 支付 + 分账 + 退款 + 事件。 */
     public OrderDetailVo detail(String id) {
-        if (id == null || id.isBlank()) throw new BizException(ErrorCode.FORBIDDEN, "订单ID不能为空");
+        if (id == null || id.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "订单ID不能为空");
         StoreOrder o = orderMapper.selectById(id);
-        if (o == null) throw new BizException(ErrorCode.FORBIDDEN, "订单不存在");
+        if (o == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在");
         assertStoreScope(o.getStoreId());
 
         List<OrderItem> items = orderItemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
@@ -192,9 +192,9 @@ public class AdminOrderService {
 
     /** 订单事件/回调日志（单独接口，权限 order:event:view）。 */
     public List<EventVo> events(String id) {
-        if (id == null || id.isBlank()) throw new BizException(ErrorCode.FORBIDDEN, "订单ID不能为空");
+        if (id == null || id.isBlank()) throw new BizException(ErrorCode.BAD_REQUEST, "订单ID不能为空");
         StoreOrder o = orderMapper.selectById(id);
-        if (o == null) throw new BizException(ErrorCode.FORBIDDEN, "订单不存在");
+        if (o == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在");
         assertStoreScope(o.getStoreId());
         return eventMapper.selectList(new LambdaQueryWrapper<OrderEvent>()
                         .eq(OrderEvent::getOrderId, id).orderByAsc(OrderEvent::getCreatedAt))
@@ -239,16 +239,16 @@ public class AdminOrderService {
      */
     @Transactional
     public RefundResultVo refund(RefundReq req) {
-        if (req == null || !notBlank(req.orderId())) throw new BizException(ErrorCode.FORBIDDEN, "订单ID不能为空");
+        if (req == null || !notBlank(req.orderId())) throw new BizException(ErrorCode.BAD_REQUEST, "订单ID不能为空");
         StoreStaff current = AuthContext.require();
 
         // 行锁：锁住订单行后再算余额，避免并发超退（租户由拦截器注入）
         StoreOrder o = orderMapper.selectForUpdate(req.orderId());
-        if (o == null) throw new BizException(ErrorCode.FORBIDDEN, "订单不存在");
+        if (o == null) throw new BizException(ErrorCode.NOT_FOUND, "订单不存在");
         assertStoreScope(o.getStoreId());
         String st = o.getStatus() == null ? "" : o.getStatus();
         if (!"SUCCESS".equals(st) && !"PARTIAL_REFUNDED".equals(st)) {
-            throw new BizException(ErrorCode.FORBIDDEN, "仅支付成功或部分退款的订单可退款");
+            throw new BizException(ErrorCode.BAD_REQUEST, "仅支付成功或部分退款的订单可退款");
         }
 
         long paid = nvl(o.getAmount());
@@ -256,15 +256,15 @@ public class AdminOrderService {
                         .eq(Refund::getOrderId, o.getId()))
                 .stream().mapToLong(r -> nvl(r.getAmount())).sum();
         long remain = paid - alreadyRefunded;
-        if (remain <= 0) throw new BizException(ErrorCode.FORBIDDEN, "该订单已全额退款");
+        if (remain <= 0) throw new BizException(ErrorCode.BAD_REQUEST, "该订单已全额退款");
         long amount = req.amount() == null ? remain : req.amount();
         if (amount <= 0 || amount > remain) {
-            throw new BizException(ErrorCode.FORBIDDEN, "退款金额必须大于0且不超过剩余可退余额（" + remain + "分）");
+            throw new BizException(ErrorCode.BAD_REQUEST, "退款金额必须大于0且不超过剩余可退余额（" + remain + "分）");
         }
         // R7：单笔超过 500 元须复核权限（财务总监/CFO/超管持 refund:approve）
         if (amount > REFUND_APPROVE_THRESHOLD && !current.hasPermission("refund:approve")) {
             throw new BizException(ErrorCode.FORBIDDEN,
-                    "单笔退款超过 500 元须由具备退款复核权限的财务人员操作（refund:approve）");
+                    "单笔退款超过 500 元需由财务总监/CFO 复核操作（当前账号缺少 refund:approve 权限）");
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -405,7 +405,7 @@ public class AdminOrderService {
                     o.getOrderNo(), storeNames.getOrDefault(o.getStoreId(), o.getStoreId()),
                     payMethod(o.getPayMethod()), String.valueOf(nvl(o.getAmount())), String.valueOf(feeOf(o)),
                     displayStatus(o.getStatus(), refunded, nvl(o.getAmount())),
-                    splitStatus(o.getId(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
+                    splitStatus(o.getStatus(), refunded > 0, splitsByOrder.getOrDefault(o.getId(), List.of())),
                     TimeUtil.fmt(o.getCreatedAt())
             };
             for (int i = 0; i < cols.length; i++) {
@@ -427,7 +427,7 @@ public class AdminOrderService {
             // 已退款页签涵盖全额与部分退款；历史数据订单状态可能仍为 SUCCESS 但有退款单，由 displayStatus 兜底展示
             case "REFUNDED" -> w.in(StoreOrder::getStatus, "REFUNDED", "PARTIAL_REFUNDED");
             case "PARTIAL_REFUNDED" -> w.eq(StoreOrder::getStatus, "PARTIAL_REFUNDED");
-            case "FAILED", "ABNORMAL" -> w.eq(StoreOrder::getStatus, status);
+            case "FAILED", "ABNORMAL", "CLOSED", "PENDING" -> w.eq(StoreOrder::getStatus, status);
             case "PENDING_SPLIT" -> w.eq(StoreOrder::getStatus, "SUCCESS");
             default -> { }
         }
@@ -453,9 +453,13 @@ public class AdminOrderService {
         return status == null ? "" : status;
     }
 
-    /** 分账状态严格由 split_records 实际状态派生，禁止按是否退款伪造「已分账」 */
-    private String splitStatus(String orderId, boolean refunded, List<SplitRecord> splits) {
-        if (splits == null || splits.isEmpty()) return refunded ? "REFUNDED" : "PENDING_SPLIT";
+    /** 分账状态严格由 split_records 实际状态派生，禁止按是否退款伪造「已分账」；
+     *  未支付关闭（CLOSED）/待支付（PENDING）订单不参与分账，无分账记录时返回 NOT_REQUIRED，不能显示待分账。 */
+    private String splitStatus(String orderStatus, boolean refunded, List<SplitRecord> splits) {
+        if (splits == null || splits.isEmpty()) {
+            if ("CLOSED".equals(orderStatus) || "PENDING".equals(orderStatus)) return "NOT_REQUIRED";
+            return refunded ? "REFUNDED" : "PENDING_SPLIT";
+        }
         if (splits.stream().anyMatch(s -> "REVERSED".equals(s.getStatus()))) return "REVERSED";
         if (splits.stream().anyMatch(s -> "EXCEPTION_QUEUE".equals(s.getStatus()))) return "MANUAL_REVIEW";
         if (splits.stream().anyMatch(s -> "FAILED".equals(s.getStatus()))) return "SPLIT_FAILED";

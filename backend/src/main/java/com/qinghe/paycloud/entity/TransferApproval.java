@@ -25,6 +25,11 @@ public class TransferApproval {
     private String approverId;
     private String result;
     private String opinion;
+    /** 审批通过/驳回真实处理时间（历史空值按 createdAt 兼容展示） */
+    @TableField("decided_at")
+    private LocalDateTime decidedAt;
+    @TableField("updated_at")
+    private LocalDateTime updatedAt;
     @TableField("created_at")
     private LocalDateTime createdAt;
 }

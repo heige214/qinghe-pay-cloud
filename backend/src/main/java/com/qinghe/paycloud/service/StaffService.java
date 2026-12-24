@@ -21,6 +21,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
@@ -38,13 +39,16 @@ public class StaffService {
     private final StoreStaffMapper staffMapper;
     private final ShiftMapper shiftMapper;
     private final SysUserRoleMapper userRoleMapper;
+    private final ShiftService shiftService;
     private final AuditService auditService;
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
-    public StaffService(StoreStaffMapper staffMapper, ShiftMapper shiftMapper, SysUserRoleMapper userRoleMapper, AuditService auditService) {
+    public StaffService(StoreStaffMapper staffMapper, ShiftMapper shiftMapper, SysUserRoleMapper userRoleMapper,
+                        ShiftService shiftService, AuditService auditService) {
         this.staffMapper = staffMapper;
         this.shiftMapper = shiftMapper;
         this.userRoleMapper = userRoleMapper;
+        this.shiftService = shiftService;
         this.auditService = auditService;
     }
 
@@ -136,12 +140,18 @@ public class StaffService {
         }
         Shift active = findActiveShift(current.getStoreId());
         if (active != null) {
-            if (target.getId().equals(active.getCashierId())) {
+            boolean stale = active.getStartedAt() != null
+                    && active.getStartedAt().toLocalDate().isBefore(LocalDate.now());
+            if (stale) {
+                // 跨日未交班次：允许店长重新指定当班，先按原自然日归档旧班次再开启今日新班次
+                shiftService.closeStaleAsManager(active, current.getId());
+            } else if (target.getId().equals(active.getCashierId())) {
                 throw new BizException(30022, target.getName() + " 已是当班收银员");
+            } else {
+                StoreStaff oldCashier = staffMapper.selectById(active.getCashierId());
+                String oldName = oldCashier == null ? "当前收银员" : oldCashier.getName();
+                throw new BizException(30023, "当前班次（" + oldName + "）尚未交班，请先由本人确认交班后再指定新当班收银员");
             }
-            StoreStaff oldCashier = staffMapper.selectById(active.getCashierId());
-            String oldName = oldCashier == null ? "当前收银员" : oldCashier.getName();
-            throw new BizException(30023, "当前班次（" + oldName + "）尚未交班，请先由本人确认交班后再指定新当班收银员");
         }
         LocalDateTime now = LocalDateTime.now();
         Shift shift = new Shift();

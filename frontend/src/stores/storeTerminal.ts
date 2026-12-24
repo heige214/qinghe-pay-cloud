@@ -28,6 +28,14 @@ function errMsg(e: unknown, fallback = '操作失败，请稍后重试'): string
   return fallback
 }
 
+/** 本地时区 yyyy-MM-dd（避免 toISOString 在 UTC+8 凌晨取到昨日） */
+function localDateKey(d = new Date()): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 export const useStoreTerminal = defineStore('storeTerminal', () => {
   const products = ref<StoreProduct[]>([])
   const soldOut = ref(false)
@@ -51,6 +59,11 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   const isOnDuty = computed(
     () => !!currentShift.value.cashierId && getSession()?.staffId === currentShift.value.cashierId,
   )
+  /** 跨日未交班：OPEN 班次开班自然日早于今天，按自然日隔离不可继续收款 */
+  const isCrossDayShift = computed(() => {
+    const s = currentShift.value.startedAt
+    return !!currentShift.value.cashierId && !!s && s.slice(0, 10) < localDateKey()
+  })
   const currentStaff = computed(() => staff.value.find((s) => s.id === getSession()?.staffId))
 
   async function refreshShift(): Promise<void> {
@@ -309,7 +322,7 @@ export const useStoreTerminal = defineStore('storeTerminal', () => {
   return {
     products, soldOut, orders, members, memberLogs, staff, devices, shifts,
     currentShift, shiftOrders, shiftSummary, dailySummaries, loading,
-    level, isManager, isOnDuty, currentStaff,
+    level, isManager, isOnDuty, isCrossDayShift, currentStaff,
     refreshAll, refreshShift, loadMemberLogs,
     createOrder, createAlipayQrOrder, orderStatus, closeAlipayQrOrder, reconcileAndCloseQrOrder, addProduct, toggleSoldOut, refundOrder,
     addMember, rechargeMember, updateMemberLevel, deleteMember,
