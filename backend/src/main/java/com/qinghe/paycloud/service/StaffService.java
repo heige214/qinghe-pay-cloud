@@ -91,17 +91,38 @@ public class StaffService {
         if (exists != null && exists > 0) {
             throw new BizException(ErrorCode.PHONE_EXISTS, "该手机号已存在");
         }
+        // 门店端用手机号登录：sys_user.username 必须同时写入并与手机号一致（unique(tenant_id, username) 兜底）
+        Long usernameExists = staffMapper.selectCount(new LambdaQueryWrapper<StoreStaff>()
+                .eq(StoreStaff::getTenantId, current.getTenantId())
+                .eq(StoreStaff::getUsername, phone));
+        if (usernameExists != null && usernameExists > 0) {
+            throw new BizException(ErrorCode.PHONE_EXISTS, "该手机号已存在");
+        }
+        LocalDateTime now = LocalDateTime.now();
         StoreStaff staff = new StoreStaff();
         staff.setId(TimeUtil.newId("st"));
+        staff.setTenantId(current.getTenantId());
         staff.setStoreId(current.getStoreId());
         staff.setName(name);
         staff.setPhone(phone);
+        staff.setUsername(phone);
         staff.setPasswordHash(passwordEncoder.encode(DEFAULT_PASSWORD));
         staff.setRole("clerk");
         staff.setShiftName("早班");
         staff.setStatus(1);
-        staff.setCreatedAt(LocalDateTime.now());
+        staff.setCreatedAt(now);
         staffMapper.insert(staff);
+        // 写入门店店员角色授权（v1.3 角色真源），否则新账号登录后拿不到任何权限
+        SysUserRole grant = new SysUserRole();
+        grant.setId(TimeUtil.newId("ur"));
+        grant.setTenantId(current.getTenantId());
+        grant.setUserId(staff.getId());
+        grant.setRoleId("STORE_CLERK");
+        grant.setScopeType("STORE");
+        grant.setScopeIds("[\"" + current.getStoreId() + "\"]");
+        grant.setGrantedBy(current.getId());
+        grant.setGrantedAt(now);
+        userRoleMapper.insert(grant);
         auditService.record("STAFF_CREATE", "staff", staff.getId(), Map.of("name", name, "phone", phone, "role", "clerk"));
         return toVo(staff, false);
     }
