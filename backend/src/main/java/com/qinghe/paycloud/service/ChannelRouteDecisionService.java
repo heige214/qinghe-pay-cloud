@@ -125,12 +125,16 @@ public class ChannelRouteDecisionService {
         if (tenantId != null && !tenantId.isBlank()) q.eq(ChannelRouteRule::getTenantId, tenantId);
         List<ChannelRouteRule> rules = ruleMapper.selectList(q);
 
+        String method = payMethod == null ? "" : payMethod.toLowerCase(Locale.ROOT);
+        Set<String> supported = METHOD_SUPPORT.getOrDefault(method, Set.of());
         ChannelRouteRule hit = null;
         for (ChannelRouteRule r : rules) {
-            if (matches(r.getTriggerCondition(), amountFen, payMethod, terminal, 0)) {
-                hit = r;
-                break;
-            }
+            if (!matches(r.getTriggerCondition(), amountFen, payMethod, terminal, 0)) continue;
+            // 命中规则目标渠道须已启用且支持当前支付方式；否则视为未命中，按后续顺序取可用渠道
+            Channel target = r.getChannelId() == null ? null : active.get(r.getChannelId());
+            if (target == null || !supports(target, supported)) continue;
+            hit = r;
+            break;
         }
         LinkedHashSet<String> sequence = new LinkedHashSet<>();
         if (hit != null && hit.getChannelId() != null && active.containsKey(hit.getChannelId())) {
@@ -139,16 +143,11 @@ public class ChannelRouteDecisionService {
         sequence.addAll(fallbackSequence);
         sequence.addAll(active.keySet());
 
-        String method = payMethod == null ? "" : payMethod.toLowerCase(Locale.ROOT);
-        Set<String> supported = METHOD_SUPPORT.getOrDefault(method, Set.of());
         List<String> usable = new ArrayList<>();
         for (String id : sequence) {
             Channel c = active.get(id);
             if (c == null) continue;
-            String sm = c.getSupportedMethods();
-            boolean supports = sm == null || sm.isBlank() || supported.isEmpty()
-                    || Arrays.stream(sm.split(",")).map(String::trim).anyMatch(supported::contains);
-            if (!supports) continue;
+            if (!supports(c, supported)) continue;
             if (liveOnly && !liveGateways.contains(id)) {
                 recordFailover(tenantId, id, "真实支付网关未开通，按通道顺序切换");
                 continue;
@@ -175,6 +174,26 @@ public class ChannelRouteDecisionService {
                 + " | then=" + String.join(">", decision.sequence()));
         ev.setCreatedAt(LocalDateTime.now());
         orderEventMapper.insert(ev);
+    }
+
+    /** 无可用渠道的记账式支付（离线/未归因）：明确写入路由事件，不伪造渠道、不参与渠道统计。 */
+    public void recordOffline(String orderId, String tenantId, String payMethod) {
+        OrderEvent ev = new OrderEvent();
+        ev.setId(TimeUtil.newId("oe"));
+        ev.setTenantId(tenantId);
+        ev.setOrderId(orderId);
+        ev.setEventType("ROUTE_DECISION");
+        ev.setStatusCode("OFFLINE");
+        ev.setDescription("rule=OFFLINE | method=" + (payMethod == null ? "" : payMethod)
+                + " | 无可用记账渠道，按离线/未归因记录，不纳入渠道统计");
+        ev.setCreatedAt(LocalDateTime.now());
+        orderEventMapper.insert(ev);
+    }
+
+    private static boolean supports(Channel c, Set<String> supported) {
+        String sm = c.getSupportedMethods();
+        return sm == null || sm.isBlank() || supported.isEmpty()
+                || Arrays.stream(sm.split(",")).map(String::trim).anyMatch(supported::contains);
     }
 
     /** 命中的通道无真实网关可用时记录结构化切换日志，禁止伪造成功。 */

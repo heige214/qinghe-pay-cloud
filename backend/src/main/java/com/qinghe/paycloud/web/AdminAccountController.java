@@ -110,7 +110,8 @@ public class AdminAccountController {
     @PostMapping("/split-records/execute")
     @RequirePermission("split:rule:edit")
     public Result<List<RecordVo>> execute(@RequestBody ExecuteReq req) {
-        return Result.ok(service.execute(req.orderId(), req.amount()));
+        // 分账金额由服务端按订单实付/已退款净额计算，忽略前端传入的 amount（防任意金额入账）
+        return Result.ok(service.execute(req == null ? null : req.orderId()));
     }
 
     @PostMapping("/split-records/{id}/retry")

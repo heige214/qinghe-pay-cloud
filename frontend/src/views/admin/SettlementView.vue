@@ -121,6 +121,36 @@
         </section>
 
         <aside class="side">
+          <section v-if="canReconView" class="paper-card recon-panel">
+            <div class="section-head">
+              <strong>对账批次（演示口径）</strong>
+              <button v-if="canReconcile" type="button" class="btn primary xs" @click="doReconcile">发起对账</button>
+            </div>
+            <div class="recon-filters">
+              <label>统计日期<input v-model="reconStatDate" type="date" /></label>
+              <label>渠道 ID<input v-model.trim="reconChannelId" placeholder="留空=全渠道" /></label>
+              <button type="button" class="btn ghost xs" :disabled="reconLoading" @click="loadReconBatches">查询历史</button>
+              <button type="button" class="btn ghost xs" @click="clearReconFilters">全部</button>
+            </div>
+            <p class="recon-note">
+              演示口径：平台账 = 当日订单实付 − 已退款净额；渠道账按净额模拟 LONG/SHORT/FEE 差异，非真实渠道账单。同日全渠道与按渠道批次互斥，避免重复差异。
+            </p>
+            <table>
+              <thead><tr><th>日期</th><th>渠道</th><th>平台净额</th><th>渠道金额</th><th>差异</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr v-for="rb in reconBatches.list" :key="rb.id">
+                  <td class="num">{{ rb.statDate }}</td>
+                  <td>{{ rb.channelName || rb.channelId || '全渠道' }}</td>
+                  <td class="num">{{ fen2yuan(rb.platformAmount) }}</td>
+                  <td class="num">{{ fen2yuan(rb.channelAmount) }}</td>
+                  <td class="num">{{ rb.diffCount }} 笔</td>
+                  <td><span class="badge" :class="reconStatusClass(rb.status)">{{ reconStatusLabel(rb.status) }}</span></td>
+                </tr>
+                <tr v-if="!reconBatches.list.length"><td colspan="6" class="empty">暂无对账批次</td></tr>
+              </tbody>
+            </table>
+          </section>
+
           <section class="paper-card diffs">
             <div class="section-head">
               <strong>对账差异</strong>
@@ -224,7 +254,7 @@ import { can } from '@/api/auth'
 import {
   settlementApi, fen2yuan, downloadExportCsv, saveCsv,
   type OverviewVo, type RuleVo, type BatchVo, type ItemVo, type DiffVo,
-  type PageResult, type RuleSaveReq, type RuleItemVo,
+  type PageResult, type RuleSaveReq, type RuleItemVo, type ReconBatchVo,
 } from '@/api/adminSettlement'
 
 const loading = ref(true)
@@ -235,7 +265,19 @@ const rule = ref<RuleVo | null>(null)
 const batches = ref<PageResult<BatchVo>>({ list: [], total: 0 })
 const batchItems = ref<PageResult<ItemVo>>({ list: [], total: 0 })
 const diffs = ref<PageResult<DiffVo>>({ list: [], total: 0 })
+const reconBatches = ref<PageResult<ReconBatchVo>>({ list: [], total: 0 })
+const reconStatDate = ref(localDateKey())
+const reconChannelId = ref('')
+const reconLoading = ref(false)
 const diffTab = ref<'PENDING' | 'HANDLED'>('PENDING')
+
+/** 本地时区 yyyy-MM-dd（toISOString 为 UTC，东八区 00:00-07:59 会取到昨天） */
+function localDateKey(d = new Date()): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
 const pendingCount = computed(() => overview.value?.diffCount ?? 0)
 const cycleFilter = ref('')
 const batchPage = ref(1)
@@ -257,6 +299,7 @@ const canBatchRun = computed(() => can('settle:batch:run'))
 const canSettleRun = computed(() => can('settle:run'))
 const canDiffHandle = computed(() => can('reconcile:diff:handle'))
 const canReconcile = computed(() => can('reconcile:batch:create'))
+const canReconView = computed(() => can('reconcile:batch:view'))
 const canExport = computed(() => can('report:export'))
 
 function rate(v: number | undefined) { return `${Math.round((v ?? 0) * 100)}%` }
@@ -272,7 +315,7 @@ async function load() {
     const [ov, ru] = await Promise.all([settlementApi.overview(), settlementApi.rule()])
     overview.value = ov
     rule.value = ru
-    await Promise.all([loadBatches(), loadDiffs()])
+    await Promise.all([loadBatches(), loadDiffs(), canReconView.value ? loadReconBatches() : Promise.resolve()])
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -285,6 +328,31 @@ async function loadBatches() {
 }
 async function loadDiffs() {
   diffs.value = await settlementApi.diffs({ handle_status: diffTab.value })
+}
+async function loadReconBatches() {
+  if (!canReconView.value) return
+  reconLoading.value = true
+  try {
+    reconBatches.value = await settlementApi.reconBatches({
+      stat_date: reconStatDate.value || undefined,
+      channel_id: reconChannelId.value.trim() || undefined,
+      page: 1,
+      pageSize: 20,
+    })
+  } finally {
+    reconLoading.value = false
+  }
+}
+function clearReconFilters() {
+  reconStatDate.value = ''
+  reconChannelId.value = ''
+  loadReconBatches()
+}
+function reconStatusLabel(s: string) {
+  return ({ COMPLETED: '已完成', PENDING: '进行中' } as Record<string, string>)[s] ?? s
+}
+function reconStatusClass(s: string) {
+  return s === 'COMPLETED' ? 'ok' : 'pending'
 }
 async function openBatch(id: string) {
   selectedBatch.value = batches.value.list.find(b => b.id === id) ?? null
@@ -320,11 +388,14 @@ async function doConfirm(b: BatchVo) {
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 async function doReconcile() {
-  const today = new Date().toISOString().slice(0, 10)
+  const statDate = reconStatDate.value || localDateKey()
+  const channelId = reconChannelId.value.trim() || undefined
   try {
-    const r = await settlementApi.reconcile({ statDate: today })
-    flash(`已发起对账，差异 ${r.diffCount} 笔`)
-    await Promise.all([loadDiffs(), settlementApi.overview().then(v => overview.value = v)])
+    const r = await settlementApi.reconcile({ statDate, channelId })
+    flash(`已发起对账（${statDate} · ${channelId || '全渠道'}），平台净额 ${fen2yuan(r.platformAmount)}，差异 ${r.diffCount} 笔`)
+    await Promise.all([
+      loadDiffs(), loadReconBatches(), settlementApi.overview().then(v => overview.value = v),
+    ])
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 async function handleDiff(d: DiffVo) {
@@ -334,7 +405,9 @@ async function handleDiff(d: DiffVo) {
     await settlementApi.handleDiff(d.id, remark)
     flash('差异已核销，已切换到「已核销」')
     diffTab.value = 'HANDLED'
-    await Promise.all([loadDiffs(), settlementApi.overview().then(v => overview.value = v)])
+    await Promise.all([
+      loadDiffs(), loadReconBatches(), settlementApi.overview().then(v => overview.value = v),
+    ])
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
 }
 function openRuleEdit(it?: RuleItemVo) {
@@ -402,7 +475,7 @@ async function doExport(type: string) {
     const t = await settlementApi.createExport(filter)
     const csv = await downloadExportCsv(t.taskId, type)
     const label = type === 'SETTLEMENT_ITEMS' ? '结算明细' : '对账单'
-    const filename = `${label}_${new Date().toISOString().slice(0, 10)}.csv`
+    const filename = `${label}_${localDateKey()}.csv`
     saveCsv(csv, filename)
     flash(`已导出 ${filename}（${t.taskId}）`)
   } catch (e) { flash(e instanceof Error ? e.message : String(e)) }
@@ -482,6 +555,11 @@ tbody tr:hover { background: var(--paper-deep); }
 .modal-hint { font-size: 11px; color: var(--ink-faint); line-height: 1.6; margin: 0 0 12px; }
 .modal-error { font-size: 12px; color: var(--danger); background: rgba(178, 58, 46, 0.08); border: 1px solid var(--danger); border-radius: 4px; padding: 8px 10px; margin: 0 0 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.recon-panel { margin-bottom: 14px; }
+.recon-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; margin: 8px 0; }
+.recon-filters label { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--ink-soft); }
+.recon-filters input { font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--paper); color: var(--ink); width: 130px; }
+.recon-note { font-size: 10px; line-height: 1.5; color: var(--ink-faint); margin: 0 0 8px; }
 @media (max-width: 1100px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .columns { grid-template-columns: 1fr; }

@@ -11,6 +11,7 @@ export type OrderStatus =
   | 'SUCCESS'
   | 'PENDING_SPLIT'
   | 'REFUNDED'
+  | 'CLOSED'
   | 'FAILED'
   | 'ABNORMAL'
 

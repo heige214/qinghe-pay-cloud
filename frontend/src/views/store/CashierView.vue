@@ -24,6 +24,10 @@
       <span class="nt-tag">未开班</span>
       当前未开班，请店长在「本店店员」中指定当班收银员后再收款。
     </div>
+    <div v-else-if="terminal.isCrossDayShift" class="sv-notice">
+      <span class="nt-tag">跨日未交班</span>
+      当前班次（{{ terminal.currentShift.cashierName }} · {{ terminal.currentShift.startedAt }} 开班）已跨日未交班，按自然日隔离不可继续收款；请当班收银员先确认交班，或由店长在「本店店员」重新指定当班收银员。
+    </div>
     <div v-else-if="!terminal.isOnDuty" class="sv-notice">
       <span class="nt-tag">非当班</span>
       当前当班收银员为 {{ terminal.currentShift.cashierName }}，仅本人可开单收款。
@@ -130,8 +134,8 @@
           <div class="amount-total"><span>应收</span><strong>¥{{ fen(total) }}</strong></div>
         </div>
 
-        <button class="pay-btn" :disabled="!cart.length || terminal.soldOut || !terminal.isOnDuty" @click="submitOrder">
-          {{ !terminal.currentShift.cashierId ? '未开班，暂不可收款' : !terminal.isOnDuty ? '仅当班收银员可收款' : terminal.soldOut ? '本店今日已售罄' : '确认收款' }}
+        <button class="pay-btn" :disabled="!cart.length || terminal.soldOut || !terminal.isOnDuty || terminal.isCrossDayShift" @click="submitOrder">
+          {{ !terminal.currentShift.cashierId ? '未开班，暂不可收款' : terminal.isCrossDayShift ? '跨日未交班，请先交班/重新指定当班' : !terminal.isOnDuty ? '仅当班收银员可收款' : terminal.soldOut ? '本店今日已售罄' : '确认收款' }}
         </button>
       </section>
     </div>

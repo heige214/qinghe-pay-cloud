@@ -560,6 +560,8 @@ CREATE TABLE IF NOT EXISTS split_rules (
   effective_at       DATETIME(3)  DEFAULT NULL COMMENT '生效时间',
   created_by         VARCHAR(32)  NOT NULL,
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  biz_type           VARCHAR(32)  NOT NULL DEFAULT 'ALL' COMMENT '适用业务类型：ALL 或 orders.pay_method（F15）',
+  subject_scope      VARCHAR(64)  NOT NULL DEFAULT 'ALL' COMMENT '适用主体范围：ALL / TENANT:<tenantId> / STORE:<storeId>（F15）',
   PRIMARY KEY (id),
   KEY idx_split_rules (tenant_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='分账规则';
@@ -701,6 +703,7 @@ CREATE TABLE IF NOT EXISTS transfer_requests (
   max_level          INT          NOT NULL DEFAULT 1 COMMENT '由金额查 sys_approval_group.amount_min 得出',
   status             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED / PAID',
   receipt_no         VARCHAR(64)  DEFAULT NULL COMMENT '回执号',
+  paid_at            DATETIME(3)  DEFAULT NULL COMMENT '实际出账时间（PAID 时写入；历史空值按 createdAt 兼容）',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uk_transfer_requests (tenant_id, request_no),
@@ -716,6 +719,8 @@ CREATE TABLE IF NOT EXISTS transfer_approvals (
   approver_id        VARCHAR(32)  DEFAULT NULL,
   result             VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / APPROVED / REJECTED',
   opinion            VARCHAR(255) DEFAULT NULL,
+  decided_at         DATETIME(3)  DEFAULT NULL COMMENT '审批通过/驳回真实处理时间（历史空值按 createdAt 兼容）',
+  updated_at         DATETIME(3)  DEFAULT NULL COMMENT '审批记录最近更新时间',
   created_at    DATETIME(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uk_transfer_approvals (tenant_id, request_id, level),

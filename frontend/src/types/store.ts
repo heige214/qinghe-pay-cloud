@@ -147,3 +147,19 @@ export interface StoreStateSnapshot {
   currentShift: CurrentShift
   soldOut: boolean
 }
+
+/** 门店端订单状态展示：已取消（未支付关闭）区别于已退款，避免把关闭单误显示为已退款 */
+export const orderStatusMeta: Record<OrderStatus, { label: string; tone: 'ok' | 'warn' | 'danger' | 'info' }> = {
+  paid: { label: '已支付', tone: 'ok' },
+  refunded: { label: '已退款', tone: 'danger' },
+  closed: { label: '已取消', tone: 'info' },
+  pending: { label: '待支付', tone: 'warn' },
+}
+
+export function orderStatusLabel(status: OrderStatus): string {
+  return orderStatusMeta[status]?.label ?? status
+}
+
+export function orderStatusTone(status: OrderStatus): 'ok' | 'warn' | 'danger' | 'info' {
+  return orderStatusMeta[status]?.tone ?? 'info'
+}

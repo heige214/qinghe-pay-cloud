@@ -13,9 +13,11 @@ import com.qinghe.paycloud.dto.StoreDtos.OrderVo;
 import com.qinghe.paycloud.dto.StoreDtos.ShiftInfoVo;
 import com.qinghe.paycloud.dto.StoreDtos.ShiftRecordVo;
 import com.qinghe.paycloud.dto.StoreDtos.ShiftSummaryVo;
+import com.qinghe.paycloud.entity.Refund;
 import com.qinghe.paycloud.entity.Shift;
 import com.qinghe.paycloud.entity.StoreOrder;
 import com.qinghe.paycloud.entity.StoreStaff;
+import com.qinghe.paycloud.mapper.RefundMapper;
 import com.qinghe.paycloud.mapper.ShiftMapper;
 import com.qinghe.paycloud.mapper.StoreOrderMapper;
 import com.qinghe.paycloud.mapper.StoreStaffMapper;
@@ -28,7 +30,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 @Service
 public class ShiftService {
@@ -36,14 +40,17 @@ public class ShiftService {
     private final ShiftMapper shiftMapper;
     private final StoreOrderMapper orderMapper;
     private final StoreStaffMapper staffMapper;
+    private final RefundMapper refundMapper;
     private final OrderAssembler assembler;
     private final AuditService auditService;
 
     public ShiftService(ShiftMapper shiftMapper, StoreOrderMapper orderMapper,
-                        StoreStaffMapper staffMapper, OrderAssembler assembler, AuditService auditService) {
+                        StoreStaffMapper staffMapper, RefundMapper refundMapper,
+                        OrderAssembler assembler, AuditService auditService) {
         this.shiftMapper = shiftMapper;
         this.orderMapper = orderMapper;
         this.staffMapper = staffMapper;
+        this.refundMapper = refundMapper;
         this.assembler = assembler;
         this.auditService = auditService;
     }
@@ -60,22 +67,15 @@ public class ShiftService {
         String cashierName = cashier == null ? "未知" : cashier.getName();
         LambdaQueryWrapper<StoreOrder> oq = new LambdaQueryWrapper<StoreOrder>()
                 .eq(StoreOrder::getShiftId, active.getId());
+        applyBusinessDay(oq, active);
         if (!manager) oq.eq(StoreOrder::getCashierId, staff.getId()); // 店员只看自己收银的订单
         oq.orderByDesc(StoreOrder::getCreatedAt).orderByDesc(StoreOrder::getId);
         List<StoreOrder> orders = orderMapper.selectList(oq);
-        long received = 0;
-        long refund = 0;
-        for (StoreOrder o : orders) {
-            if ("SUCCESS".equals(o.getStatus())) {
-                received += o.getAmount();
-            } else if ("REFUNDED".equals(o.getStatus())) {
-                refund += o.getAmount();
-            }
-        }
+        ShiftStats stats = stats(orders);
         List<OrderVo> vos = assembler.toVos(orders);
         ShiftInfoVo info = new ShiftInfoVo(active.getId(), active.getCashierId(), cashierName,
                 TimeUtil.fmt(active.getStartedAt()), orders.size());
-        return new CurrentShiftVo(info, new ShiftSummaryVo(orders.size(), received, refund), vos);
+        return new CurrentShiftVo(info, new ShiftSummaryVo(orders.size(), stats.received(), stats.refund()), vos);
     }
 
     /** 交班记录（历史已关闭班次，按发班快照展示） */
@@ -183,17 +183,10 @@ public class ShiftService {
             throw new BizException(20003, "仅当班收银员本人可确认交班");
         }
         long counted = req.countedAmount();
-        List<StoreOrder> orders = orderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                .eq(StoreOrder::getShiftId, shift.getId()));
-        long received = 0;
-        long refund = 0;
-        for (StoreOrder o : orders) {
-            if ("SUCCESS".equals(o.getStatus())) {
-                received += o.getAmount();
-            } else if ("REFUNDED".equals(o.getStatus())) {
-                refund += o.getAmount();
-            }
-        }
+        List<StoreOrder> orders = businessDayOrders(shift);
+        ShiftStats stats = stats(orders);
+        long received = stats.received();
+        long refund = stats.refund();
         long net = received - refund;
         long difference = counted - net;
         LocalDateTime now = LocalDateTime.now();
@@ -218,6 +211,76 @@ public class ShiftService {
                 orders.size(), received, refund, counted, difference,
                 staff.getName(), TimeUtil.fmt(now)
         );
+    }
+
+    /** 店长重新指定当班时，跨日未交班次按“原开班自然日”快照自动归档，不纳入后续跨日订单 */
+    @Transactional
+    public void closeStaleAsManager(Shift shift, String operatorId) {
+        if (shift == null || !"OPEN".equals(shift.getStatus()) || shift.getStartedAt() == null
+                || !shift.getStartedAt().toLocalDate().isBefore(LocalDate.now())) {
+            return;
+        }
+        List<StoreOrder> orders = businessDayOrders(shift);
+        ShiftStats stats = stats(orders);
+        long net = stats.received() - stats.refund();
+        LocalDateTime now = LocalDateTime.now();
+        shift.setStatus("CLOSED");
+        shift.setEndedAt(now);
+        shift.setOrderCount(orders.size());
+        shift.setReceivedAmount(stats.received());
+        shift.setRefundAmount(stats.refund());
+        shift.setCountedAmount(net);
+        shift.setDifferenceAmount(0L);
+        shift.setConfirmedBy(operatorId);
+        shift.setConfirmedAt(now);
+        shiftMapper.updateById(shift);
+        auditService.record("SHIFT_FORCE_CLOSE_STALE", "shift", shift.getId(), Map.of(
+                "cashierId", shift.getCashierId(),
+                "businessDate", shift.getStartedAt().toLocalDate().toString(),
+                "orders", orders.size(), "received", stats.received(), "refund", stats.refund(),
+                "net", net, "operatorId", operatorId == null ? "" : operatorId,
+                "note", "店长重新指定当班，跨日未交班次按原自然日归档"));
+    }
+
+    /** 班次按自然日隔离：仅统计开班自然日内的本班订单，历史跨日订单不混入。 */
+    private List<StoreOrder> businessDayOrders(Shift shift) {
+        LambdaQueryWrapper<StoreOrder> w = new LambdaQueryWrapper<StoreOrder>()
+                .eq(StoreOrder::getShiftId, shift.getId());
+        applyBusinessDay(w, shift);
+        w.orderByAsc(StoreOrder::getCreatedAt).orderByAsc(StoreOrder::getId);
+        return orderMapper.selectList(w);
+    }
+
+    private static void applyBusinessDay(LambdaQueryWrapper<StoreOrder> w, Shift shift) {
+        if (shift.getStartedAt() == null) return;
+        LocalDate day = shift.getStartedAt().toLocalDate();
+        w.ge(StoreOrder::getCreatedAt, day.atStartOfDay())
+                .lt(StoreOrder::getCreatedAt, day.plusDays(1).atStartOfDay());
+    }
+
+    /** 实收=本班成功/部分退款/已退款订单原实付合计；退款=对应退款单实际成功金额合计 */
+    private ShiftStats stats(List<StoreOrder> orders) {
+        if (orders.isEmpty()) return new ShiftStats(0L, 0L);
+        List<String> ids = orders.stream().map(StoreOrder::getId).toList();
+        Map<String, Long> refundByOrder = refundMapper.selectList(new LambdaQueryWrapper<Refund>()
+                        .in(Refund::getOrderId, ids)
+                        .in(Refund::getStatus, "DONE", "SUCCESS"))
+                .stream().collect(Collectors.groupingBy(Refund::getOrderId,
+                        Collectors.summingLong(r -> r.getAmount() == null ? 0L : r.getAmount())));
+        long received = 0L, refund = 0L;
+        for (StoreOrder o : orders) {
+            String st = o.getStatus() == null ? "" : o.getStatus();
+            if (!"SUCCESS".equals(st) && !"PARTIAL_REFUNDED".equals(st) && !"REFUNDED".equals(st)) continue;
+            long amount = o.getAmount() == null ? 0L : o.getAmount();
+            received += amount;
+            long rf = refundByOrder.getOrDefault(o.getId(), 0L);
+            if ("REFUNDED".equals(st) && rf < amount) rf = amount; // 历史数据兜底：状态已全额退款
+            refund += Math.min(amount, Math.max(0L, rf));
+        }
+        return new ShiftStats(received, refund);
+    }
+
+    private record ShiftStats(long received, long refund) {
     }
 
     /** 店长判定（角色表真源，与 RBAC 一致） */

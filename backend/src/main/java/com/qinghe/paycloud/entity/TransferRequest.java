@@ -37,6 +37,9 @@ public class TransferRequest {
     private String status;
     @TableField("receipt_no")
     private String receiptNo;
+    /** 实际出账时间（PAID 时写入；历史空值按 createdAt 兼容展示） */
+    @TableField("paid_at")
+    private LocalDateTime paidAt;
     @TableField("created_at")
     private LocalDateTime createdAt;
 }

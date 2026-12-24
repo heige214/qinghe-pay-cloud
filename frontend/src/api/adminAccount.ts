@@ -156,7 +156,7 @@ export const accountLedger = (id: string, params: { bizType?: string; page?: num
 // 分账记录
 export const listRecords = (params: { order_id?: string; status?: string; page?: number; pageSize?: number }) =>
   http<PageVo<RecordVo>>(`/split-records${qs(params)}`)
-export const executeSplit = (body: { orderId: string; amount: number }) =>
+export const executeSplit = (body: { orderId: string; amount?: number }) =>
   http<RecordVo[]>('/split-records/execute', { method: 'POST', body })
 export const retryRecord = (id: string) =>
   http<RecordVo>(`/split-records/${encodeURIComponent(id)}/retry`, { method: 'POST' })

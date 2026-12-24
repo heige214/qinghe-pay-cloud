@@ -206,8 +206,17 @@
             />
             <span class="unit">实付 ¥{{ yuan(detail.paidAmount) }} · 已退 ¥{{ yuan(detail.refundedAmount) }} · 剩余可退 ¥{{ yuan(detail.refundableAmount) }}</span>
             <el-input v-model="refundReason" placeholder="退款原因" style="width: 200px" />
-            <el-button type="danger" :loading="refunding" @click="doRefund">确认退款</el-button>
+            <el-button
+              type="danger"
+              :loading="refunding"
+              :disabled="refundNeedsReview"
+              :title="refundNeedsReview ? '单笔超 500 元需财务总监/CFO 复核（refund:approve）' : ''"
+              @click="doRefund"
+            >确认退款</el-button>
           </div>
+          <p v-if="refundNeedsReview" class="review-hint">
+            当前退款金额超过 500 元：需由财务总监/CFO（具备 refund:approve 权限）操作，当前账号无权直接退款，请切换账号在交易中心发起。
+          </p>
         </template>
         <p v-else-if="detail.status === 'REFUNDED'" class="empty-tip">该订单已全额退款，不可再次退款</p>
 
@@ -260,17 +269,18 @@ const statusTabs = [
   { label: '支付成功', value: 'SUCCESS' },
   { label: '待分账', value: 'PENDING_SPLIT' },
   { label: '已退款', value: 'REFUNDED' },
+  { label: '已取消', value: 'CLOSED' },
   { label: '支付失败', value: 'FAILED' },
   { label: '异常订单', value: 'ABNORMAL' },
 ] as const
 
 const STATUS_LABELS: Record<string, string> = {
-  SUCCESS: '支付成功', PARTIAL_REFUNDED: '部分退款', REFUNDED: '已退款', PENDING: '待支付', FAILED: '支付失败', ABNORMAL: '异常',
+  SUCCESS: '支付成功', PARTIAL_REFUNDED: '部分退款', REFUNDED: '已退款', PENDING: '待支付', CLOSED: '已取消', FAILED: '支付失败', ABNORMAL: '异常',
 }
 const SPLIT_STATUS_LABELS: Record<string, string> = {
   PENDING_SPLIT: '待分账', PENDING: '待分账', SPLIT: '已分账',
   SPLIT_FAILED: '分账失败', MANUAL_REVIEW: '待人工处理',
-  REVERSED: '已冲销', REFUNDED: '已退款',
+  REVERSED: '已冲销', REFUNDED: '已退款', NOT_REQUIRED: '不参与分账',
 }
 function statusLabel(s: string): string { return STATUS_LABELS[s] || s || '—' }
 function splitStatusLabel(s: string): string { return SPLIT_STATUS_LABELS[s] || s || '—' }
@@ -284,6 +294,13 @@ function payMethodName(m: string): string {
 const canRefundView = computed(() => can('refund:view'))
 const canEventView = computed(() => can('order:event:view'))
 const canInitiateRefund = computed(() => can('refund:initiate'))
+const canRefundApprove = computed(() => can('refund:approve'))
+const refundFen = computed(() => {
+  if (!detail.value) return 0
+  if (refundMode.value === 'full' || refundAmountYuan.value == null) return detail.value.refundableAmount
+  return Math.round(refundAmountYuan.value * 100)
+})
+const refundNeedsReview = computed(() => refundFen.value > 50000 && !canRefundApprove.value)
 
 async function load() {
   loading.value = true
@@ -369,6 +386,10 @@ async function doRefund() {
   const fen = refundMode.value === 'full' || refundAmountYuan.value == null
     ? detail.value.refundableAmount
     : Math.round(refundAmountYuan.value * 100)
+  if (fen > 50000 && !canRefundApprove.value) {
+    ElMessage.warning('单笔退款超过 500 元需财务总监/CFO 复核操作（当前账号无 refund:approve 权限）')
+    return
+  }
   try {
     await refund({ orderId: detail.value.id, amount: fen, reason: refundReason.value || '后台发起退款' })
     ElMessage.success('退款成功')
@@ -427,6 +448,7 @@ if (canRefundView.value) loadRefunds()
 .status-tag.st-success { color: #067d3a; background: #e6f7ee; }
 .status-tag.st-refunded, .status-tag.st-partial_refunded { color: #b8860b; background: #fbf3d9; }
 .status-tag.st-abnormal, .status-tag.st-failed { color: #c0392b; background: #fdecea; }
+.status-tag.st-closed, .status-tag.st-pending { color: #6b7280; background: #f3f4f6; }
 .detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; margin-bottom: 14px; }
 .detail-grid > div { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .detail-grid span { color: var(--el-text-color-secondary); min-width: 60px; }
@@ -439,4 +461,6 @@ if (canRefundView.value) loadRefunds()
 .empty-tip { color: var(--el-text-color-secondary); font-size: 12px; }
 .refund-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .refund-form .unit { font-size: 12px; color: var(--el-text-color-secondary); }
+.review-hint { margin: 8px 0 0; padding: 8px 10px; font-size: 12px; line-height: 1.6; color: var(--cinnabar);
+  background: rgba(178, 58, 46, 0.06); border: 1px solid var(--line); border-radius: 4px; }
 </style>

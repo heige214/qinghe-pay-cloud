@@ -51,6 +51,8 @@ public class AdminSettlementService {
     private final SplitRecordMapper splitRecordMapper;
     private final SysTenantMapper tenantMapper;
     private final StoreOrderMapper storeOrderMapper;
+    private final RefundMapper refundMapper;
+    private final ChannelMapper channelMapper;
 
     /** 导出任务内存态（演示可接受，重启失效）。 */
     private final Map<String, ExportTask> exportTasks = new ConcurrentHashMap<>();
@@ -60,7 +62,8 @@ public class AdminSettlementService {
                                   ReconciliationDiffMapper diffMapper, AuditLogMapper auditMapper,
                                   AuditService auditService, AccountMapper accountMapper, StoreMapper storeMapper,
                                   SplitRecordMapper splitRecordMapper, SysTenantMapper tenantMapper,
-                                  StoreOrderMapper storeOrderMapper) {
+                                  StoreOrderMapper storeOrderMapper, RefundMapper refundMapper,
+                                  ChannelMapper channelMapper) {
         this.ruleMapper = ruleMapper;
         this.batchMapper = batchMapper;
         this.itemMapper = itemMapper;
@@ -73,6 +76,8 @@ public class AdminSettlementService {
         this.splitRecordMapper = splitRecordMapper;
         this.tenantMapper = tenantMapper;
         this.storeOrderMapper = storeOrderMapper;
+        this.refundMapper = refundMapper;
+        this.channelMapper = channelMapper;
     }
 
     // ==================== F6/F7/F8 结算规则 ====================
@@ -441,16 +446,20 @@ public class AdminSettlementService {
     // ==================== F9/F10/F11 对账 ====================
 
     @Transactional
-    /** 对账差异演示口径（无真实渠道账单文件）：
-     *  平台账 = 对账日支付成功口径订单（SUCCESS/PARTIAL_REFUNDED/REFUNDED）实付合计；
-     *  渠道账按序模拟 LONG(渠道长款)/SHORT(平台短款)/FEE(手续费差异) 三类偏差，逐笔写 reconciliation_diffs；
-     *  账平的订单只计入金额汇总、不产生差异。当日样本不足 3 笔时取最近成功订单补足，确保三类可演示。
-     *  同 stat_date + channel_id 幂等，重复发起直接返回已有批次。 */
+    /** 对账差异演示口径（无真实渠道账单，接口审计与前端均明确标注）：
+     *  平台账 = 对账日支付订单（SUCCESS/PARTIAL_REFUNDED/REFUNDED）实付 − 已退款（DONE/SUCCESS）的净额合计；
+     *  已全额退款（净额 0）订单不计入模拟差异；按 channelId 过滤时仅取该渠道订单，空为全渠道；
+     *  渠道账按净额模拟 LONG(渠道长款)/SHORT(平台短款)/FEE(手续费差异)，每批最多前 3 笔，其余账平；
+     *  同 stat_date + channel_id 幂等；同日全渠道与按渠道批次互斥，避免同订单跨批次重复差异。 */
     public ReconBatchVo reconcile(ReconcileReq req) {
         if (req == null || !notBlank(req.statDate())) throw new BizException(ErrorCode.BAD_REQUEST, "stat_date 不能为空");
         LocalDate statDate = parseDate(req.statDate());
-        String channelId = req.channelId();
-        // channelId 可为空（不限定渠道），eq(col,null) 生成 = NULL 永远为假，须用 isNull 才能保证幂等
+        String channelId = notBlank(req.channelId()) ? req.channelId().trim() : null;
+        Map<String, String> channels = channelNames();
+        if (channelId != null && !channels.containsKey(channelId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "渠道不存在：" + channelId);
+        }
+        // channelId 可为空（全渠道），eq(col,null) 生成 = NULL 永远为假，须用 isNull 才能保证幂等
         LambdaQueryWrapper<ReconciliationBatch> existQuery = new LambdaQueryWrapper<ReconciliationBatch>()
                 .eq(ReconciliationBatch::getStatDate, statDate);
         if (channelId == null) existQuery.isNull(ReconciliationBatch::getChannelId);
@@ -458,22 +467,47 @@ public class AdminSettlementService {
         List<ReconciliationBatch> exists = reconBatchMapper.selectList(existQuery);
         if (!exists.isEmpty()) return toReconBatchVo(exists.get(0));
 
-        // 平台账：对账日支付成功口径订单
-        List<StoreOrder> dayOrders = storeOrderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
+        // 互斥保护：同一天不允许全渠道批次与按渠道批次并存，杜绝同一订单在不同批次重复生成差异
+        LambdaQueryWrapper<ReconciliationBatch> conflict = new LambdaQueryWrapper<ReconciliationBatch>()
+                .eq(ReconciliationBatch::getStatDate, statDate);
+        if (channelId == null) conflict.isNotNull(ReconciliationBatch::getChannelId);
+        else conflict.isNull(ReconciliationBatch::getChannelId);
+        Long conflictCount = reconBatchMapper.selectCount(conflict);
+        if (conflictCount != null && conflictCount > 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, channelId == null
+                    ? "该日期已存在按渠道对账批次，不能重复生成全渠道批次"
+                    : "该日期已存在全渠道对账批次，请勿重复生成按渠道对账批次");
+        }
+
+        // 平台账：对账日支付订单（可按渠道过滤），金额按实付减退款净额
+        LambdaQueryWrapper<StoreOrder> orderQuery = new LambdaQueryWrapper<StoreOrder>()
                 .ge(StoreOrder::getCreatedAt, statDate.atStartOfDay())
                 .le(StoreOrder::getCreatedAt, statDate.atTime(23, 59, 59))
                 .in(StoreOrder::getStatus, "SUCCESS", "PARTIAL_REFUNDED", "REFUNDED")
-                .orderByDesc(StoreOrder::getCreatedAt));
-        List<StoreOrder> compared = new ArrayList<>(dayOrders);
-        if (compared.size() < 3) {
-            List<StoreOrder> recent = storeOrderMapper.selectList(new LambdaQueryWrapper<StoreOrder>()
-                    .in(StoreOrder::getStatus, "SUCCESS", "PARTIAL_REFUNDED", "REFUNDED")
-                    .orderByDesc(StoreOrder::getCreatedAt));
-            Set<String> seen = compared.stream().map(StoreOrder::getId).collect(Collectors.toSet());
-            for (StoreOrder o : recent) {
-                if (compared.size() >= 3) break;
-                if (!seen.contains(o.getId())) compared.add(o);
+                .orderByDesc(StoreOrder::getCreatedAt)
+                .orderByDesc(StoreOrder::getId);
+        if (channelId != null) orderQuery.eq(StoreOrder::getChannelId, channelId);
+        List<StoreOrder> dayOrders = storeOrderMapper.selectList(orderQuery);
+
+        Map<String, Long> refundByOrder = new HashMap<>();
+        if (!dayOrders.isEmpty()) {
+            List<String> ids = dayOrders.stream().map(StoreOrder::getId).toList();
+            for (Refund r : refundMapper.selectList(new LambdaQueryWrapper<Refund>()
+                    .in(Refund::getOrderId, ids)
+                    .in(Refund::getStatus, "DONE", "SUCCESS"))) {
+                refundByOrder.merge(r.getOrderId(), r.getAmount() == null ? 0L : r.getAmount(), Long::sum);
             }
+        }
+        List<StoreOrder> compared = new ArrayList<>();
+        Map<String, Long> netByOrder = new HashMap<>();
+        for (StoreOrder o : dayOrders) {
+            long paid = o.getAmount() == null ? 0L : o.getAmount();
+            long refunded = Math.max(0L, refundByOrder.getOrDefault(o.getId(), 0L));
+            if ("REFUNDED".equals(o.getStatus()) && refunded < paid) refunded = paid; // 历史全额退款单兜底
+            long net = paid - refunded;
+            if (net <= 0) continue; // 已全额退款净额 0，不计入差异模拟
+            compared.add(o);
+            netByOrder.put(o.getId(), net);
         }
 
         long platformAmount = 0L, channelAmount = 0L, diffCount = 0L;
@@ -482,7 +516,7 @@ public class AdminSettlementService {
         String[] types = {"LONG", "SHORT", "FEE"};
         for (int i = 0; i < compared.size(); i++) {
             StoreOrder o = compared.get(i);
-            long platform = o.getAmount() == null ? 0L : o.getAmount();
+            long platform = netByOrder.getOrDefault(o.getId(), 0L);
             long channel = platform;
             if (i < 3) {
                 long delta = Math.max(100L, platform / 100); // 偏差至少 1 元、约 1%
@@ -512,14 +546,14 @@ public class AdminSettlementService {
         b.setPlatformAmount(platformAmount);
         b.setChannelAmount(channelAmount);
         b.setDiffCount((int) diffCount);
-        b.setStatus("PENDING");
+        b.setStatus(diffCount == 0 ? "COMPLETED" : "PENDING");
         b.setCreatedAt(LocalDateTime.now());
         reconBatchMapper.insert(b);
         for (ReconciliationDiff d : newDiffs) diffMapper.insert(d);
         auditService.record("RECONCILE_CREATE", "reconciliation_batch", b.getId(),
-                Map.of("statDate", statDate.toString(), "channelId", channelId == null ? "" : channelId,
+                Map.of("statDate", statDate.toString(), "channelId", channelId == null ? "ALL" : channelId,
                         "diffCount", diffCount, "platformAmount", platformAmount, "channelAmount", channelAmount,
-                        "note", "演示口径：平台账取订单实付，渠道账按序模拟三类差异"));
+                        "note", "演示口径：平台账取订单实付扣已退款净额，渠道账按净额模拟三类差异；全渠道与按渠道批次互斥"));
         return toReconBatchVo(b);
     }
 
@@ -559,9 +593,26 @@ public class AdminSettlementService {
         d.setHandledBy(currentUserId());
         d.setRemark(req.remark());
         diffMapper.updateById(d);
+        // 批次状态闭环：全部差异 HANDLED → COMPLETED；仍有待处理/未核销 → PENDING
+        String batchStatus = null;
+        if (notBlank(d.getBatchId())) {
+            Long remaining = diffMapper.selectCount(new LambdaQueryWrapper<ReconciliationDiff>()
+                    .eq(ReconciliationDiff::getBatchId, d.getBatchId())
+                    .ne(ReconciliationDiff::getHandleStatus, "HANDLED"));
+            ReconciliationBatch batch = reconBatchMapper.selectById(d.getBatchId());
+            if (batch != null) {
+                String next = remaining == null || remaining == 0 ? "COMPLETED" : "PENDING";
+                if (!next.equals(batch.getStatus())) {
+                    batch.setStatus(next);
+                    reconBatchMapper.updateById(batch);
+                }
+                batchStatus = next;
+            }
+        }
         auditService.record("RECONCILE_DIFF_HANDLE", "reconciliation_diff", d.getId(),
-                Map.of("orderNo", d.getOrderNo(), "diffType", d.getDiffType(),
-                        "remark", d.getRemark() == null ? "" : d.getRemark()));
+                Map.of("orderNo", d.getOrderNo() == null ? "" : d.getOrderNo(), "diffType", d.getDiffType(),
+                        "remark", d.getRemark() == null ? "" : d.getRemark(),
+                        "batchStatus", batchStatus == null ? "" : batchStatus));
         return toDiffVo(d, channelNames());
     }
 
@@ -735,9 +786,14 @@ public class AdminSettlementService {
                 .collect(Collectors.toMap(Store::getId, Store::getName, (a, b) -> a));
     }
 
-    /** 渠道名：渠道中心（03）在独立分支未合并，当前分支无 ChannelMapper；展示层用 channelId，名称留空。 */
+    /** 渠道名：从 channels 表读取（租户拦截器自动过滤），用于对账批次/差异展示与渠道校验。 */
     private Map<String, String> channelNames() {
-        return Map.of();
+        List<Channel> channels = channelMapper.selectList(new LambdaQueryWrapper<Channel>());
+        Map<String, String> out = new HashMap<>();
+        for (Channel c : channels) {
+            if (c.getId() != null && c.getName() != null) out.put(c.getId(), c.getName());
+        }
+        return out;
     }
 
     /** cycle 筛选：派生字段无法 SQL 过滤，取出后按 period 跨度在内存过滤。 */

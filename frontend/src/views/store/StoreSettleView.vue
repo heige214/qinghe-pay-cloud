@@ -28,12 +28,16 @@
       <span class="nt-tag" style="color: #115e59; border-color: #115e59">当班</span>
       收银员 {{ terminal.currentShift.cashierName }} · 开班时间 {{ terminal.currentShift.startedAt }}
     </div>
+    <div v-if="terminal.isCrossDayShift" class="sv-notice" style="background: rgba(178, 58, 46, 0.07)">
+      <span class="nt-tag">跨日未交班</span>
+      当前班次为 {{ terminal.currentShift.startedAt }} 开班，按自然日隔离不可继续收款；当班收银员可确认交班归档原开班日汇总，或店长在「本店店员」重新指定当班（自动归档原班次并开启今日新班次）。
+    </div>
 
     <div class="sv-kpis">
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">当班订单数</div>
         <div class="sv-kpi-value">{{ terminal.shiftSummary.orders }}</div>
-        <div class="sv-kpi-hint">含已退款订单</div>
+        <div class="sv-kpi-hint">含已退款 / 已取消订单</div>
       </div>
       <div class="paper-card sv-kpi">
         <div class="sv-kpi-label">当班实收（实时）</div>
@@ -63,7 +67,7 @@
               <td class="muted num">{{ o.createdAt.slice(5) }}</td>
               <td>{{ payMethodNames[o.method] }}</td>
               <td class="num strong">¥{{ fen(o.amount) }}</td>
-              <td><span class="sv-tag" :class="o.status === 'paid' ? 'ok' : 'danger'">{{ o.status === 'paid' ? '已支付' : '已退款' }}</span></td>
+              <td><span class="sv-tag" :class="orderStatusTone(o.status)">{{ orderStatusLabel(o.status) }}</span></td>
               <td>{{ o.cashierName }}</td>
             </tr>
           </tbody>
@@ -163,7 +167,7 @@ import { computed, ref } from 'vue'
 import StoreModal from '@/components/store/StoreModal.vue'
 import { toast } from '@/composables/useToast'
 import { useStoreTerminal } from '@/stores/storeTerminal'
-import { payMethodNames } from '@/types/store'
+import { orderStatusLabel, orderStatusTone, payMethodNames } from '@/types/store'
 
 const terminal = useStoreTerminal()
 const fen = (v: number) => (v / 100).toFixed(2)

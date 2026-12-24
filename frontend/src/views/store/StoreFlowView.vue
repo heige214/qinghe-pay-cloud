@@ -40,6 +40,8 @@
           <option value="">全部</option>
           <option value="paid">已支付</option>
           <option value="refunded">已退款</option>
+          <option value="closed">已取消</option>
+          <option value="pending">待支付</option>
         </select>
       </label>
       <label class="sv-field">
@@ -79,7 +81,7 @@
               <td>{{ payMethodNames[o.method] }}</td>
               <td class="num">{{ o.discount ? `−¥${fen(o.discount)}` : '—' }}</td>
               <td class="num strong">¥{{ fen(o.amount) }}</td>
-              <td><span class="sv-tag" :class="o.status === 'paid' ? 'ok' : 'danger'">{{ o.status === 'paid' ? '已支付' : '已退款' }}</span></td>
+              <td><span class="sv-tag" :class="orderStatusTone(o.status)">{{ orderStatusLabel(o.status) }}</span></td>
               <td>{{ o.cashierName }}</td>
               <td>
                 <div class="row-actions">
@@ -87,8 +89,8 @@
                   <button
                     v-if="o.status === 'paid'"
                     class="sv-btn sm danger"
-                    :disabled="!terminal.isManager"
-                    :title="terminal.isManager ? '退款' : '仅店长可退款'"
+                    :disabled="!terminal.isManager || (o.amount > 50000 && !canRefundApprove)"
+                    :title="!terminal.isManager ? '仅店长可退款' : o.amount > 50000 && !canRefundApprove ? '单笔超 500 元需财务总监/CFO 在管理后台复核' : '退款'"
                     @click="onRefund(o)"
                   >退款</button>
                 </div>
@@ -105,7 +107,9 @@
         <dl class="sv-detail">
           <dt>订单号</dt><dd class="mono">{{ detail.orderNo }}</dd>
           <dt>下单时间</dt><dd>{{ detail.createdAt }}</dd>
-          <dt>状态</dt><dd><span class="sv-tag" :class="detail.status === 'paid' ? 'ok' : 'danger'">{{ detail.status === 'paid' ? '已支付' : '已退款' }}</span></dd>
+          <dt>状态</dt><dd><span class="sv-tag" :class="orderStatusTone(detail.status)">{{ orderStatusLabel(detail.status) }}</span>
+            <span v-if="detail.status === 'closed'" class="muted" style="margin-left: 8px; font-size: 12px">未支付，收款码窗口已关闭，客户未付款</span>
+          </dd>
           <dt>支付方式</dt><dd>{{ payMethodNames[detail.method] }}</dd>
           <dt>会员</dt><dd>{{ detail.memberName ?? '散客' }}</dd>
           <dt>收银员</dt><dd>{{ detail.cashierName }}</dd>
@@ -130,11 +134,15 @@
         </dl>
       </template>
       <template #footer>
+        <p v-if="detail && detail.status === 'paid' && detail.amount > 50000 && !canRefundApprove" class="refund-review-hint" style="margin: 0 0 8px; font-size: 12px; line-height: 1.6; color: var(--cinnabar); text-align: left">
+          该订单实收超过 500 元，单笔大额退款需后台财务复核：请由财务总监/CFO 在「管理后台 · 交易中心」按订单发起退款。
+        </p>
         <button class="sv-btn" @click="detailVisible = false">关闭</button>
         <button
           v-if="detail && detail.status === 'paid'"
           class="sv-btn danger"
-          :disabled="!terminal.isManager"
+          :disabled="!terminal.isManager || (detail.amount > 50000 && !canRefundApprove)"
+          :title="!terminal.isManager ? '仅店长可退款' : detail.amount > 50000 && !canRefundApprove ? '单笔超 500 元需财务总监/CFO 在管理后台复核' : '确认退款'"
           @click="onRefund(detail)"
         >确认退款</button>
       </template>
@@ -145,11 +153,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import StoreModal from '@/components/store/StoreModal.vue'
+import { can } from '@/api/auth'
 import { toast } from '@/composables/useToast'
 import { useStoreTerminal } from '@/stores/storeTerminal'
-import { payMethodNames, type PayMethod, type StoreOrder } from '@/types/store'
+import { orderStatusLabel, orderStatusTone, payMethodNames, type PayMethod, type StoreOrder } from '@/types/store'
 
 const terminal = useStoreTerminal()
+const canRefundApprove = computed(() => can('refund:approve'))
 const fen = (v: number) => (v / 100).toFixed(2)
 
 const keyword = ref('')
@@ -179,6 +189,11 @@ function resetFilters() {
 function openDetail(o: StoreOrder) { detail.value = o; detailVisible.value = true }
 
 async function onRefund(o: StoreOrder) {
+  if (!terminal.isManager) { toast('仅店长可退款', true); return }
+  if (o.amount > 50000 && !canRefundApprove.value) {
+    toast('单笔超过 500 元退款需后台财务复核，请由财务总监/CFO 在管理后台交易中心发起退款', true)
+    return
+  }
   const r = await terminal.refundOrder(o.id)
   toast(r.message, !r.ok)
   if (r.ok) detailVisible.value = false

@@ -48,6 +48,8 @@ public class AdminTransferService {
     private final AuditLogMapper auditMapper;
     private final AuditService auditService;
     private final ExportTaskMapper exportTaskMapper;
+    private final SysUserMapper sysUserMapper;
+    private final StoreMemberMapper storeMemberMapper;
     private final TransactionTemplate txTemplate;
 
     /** 幂等键 → 首次结果快照（进程内；配合 uk_transfer_requests 唯一键兜底，重启后由唯一键防重）。 */
@@ -58,6 +60,7 @@ public class AdminTransferService {
                                 SysApprovalGroupMapper groupMapper, AccountMapper accountMapper,
                                 AccountLedgerMapper ledgerMapper, AuditLogMapper auditMapper,
                                 AuditService auditService, ExportTaskMapper exportTaskMapper,
+                                SysUserMapper sysUserMapper, StoreMemberMapper storeMemberMapper,
                                 TransactionTemplate txTemplate) {
         this.requestMapper = requestMapper;
         this.approvalMapper = approvalMapper;
@@ -69,6 +72,8 @@ public class AdminTransferService {
         this.auditMapper = auditMapper;
         this.auditService = auditService;
         this.exportTaskMapper = exportTaskMapper;
+        this.sysUserMapper = sysUserMapper;
+        this.storeMemberMapper = storeMemberMapper;
         this.txTemplate = txTemplate;
     }
 
@@ -169,14 +174,13 @@ public class AdminTransferService {
     public List<TransferDetailVo> pending() {
         StoreStaff me = AuthContext.require();
         String tenant = currentTenant();
-        String myRole = currentRole();
         List<TransferRequest> all = requestMapper.selectList(new LambdaQueryWrapper<TransferRequest>()
                 .eq(TransferRequest::getTenantId, tenant)
                 .eq(TransferRequest::getStatus, "PENDING")
                 .orderByDesc(TransferRequest::getCreatedAt));
         List<TransferDetailVo> out = new ArrayList<>();
         for (TransferRequest r : all) {
-            if (!myRole.equals(currentApprovalRole(r))) continue;
+            if (!hasRole(me, currentApprovalRole(r))) continue;
             if (me.getId().equals(r.getCreatorId())) continue; // R1：不可自审
             out.add(detail(r));
         }
@@ -194,12 +198,17 @@ public class AdminTransferService {
         if (!"PENDING".equals(r.getStatus())) throw new BizException(ErrorCode.BAD_REQUEST, "单据非待审批状态");
         checkR1AndR2(r, me);
         TransferApproval ap = currentApproval(tenant, r);
+        String opinion = req == null || !notBlank(req.comment()) ? "同意" : req.comment().trim();
+        if (opinion.length() > 255) throw new BizException(ErrorCode.BAD_REQUEST, "审批意见不能超过 255 字");
+        LocalDateTime now = LocalDateTime.now();
         ap.setResult("APPROVED");
         ap.setApproverId(me.getId());
+        ap.setOpinion(opinion);
+        ap.setDecidedAt(now);
+        ap.setUpdatedAt(now);
         approvalMapper.updateById(ap);
         auditService.record("TRANSFER_APPROVE", "transfer_request", id,
-                Map.of("level", r.getCurrentLevel(), "approverId", me.getId(), "comment",
-                        req == null || req.comment() == null ? "" : req.comment()));
+                Map.of("level", r.getCurrentLevel(), "approverId", me.getId(), "comment", opinion));
         if (r.getCurrentLevel() >= r.getMaxLevel()) {
             r.setStatus("APPROVED");
         } else {
@@ -227,7 +236,11 @@ public class AdminTransferService {
         ap.setResult("REJECTED");
         ap.setApproverId(me.getId());
         String opinion = req.reason().trim() + (notBlank(req.remark()) ? "|" + req.remark().trim() : "");
+        if (opinion.length() > 255) throw new BizException(ErrorCode.BAD_REQUEST, "驳回说明过长（合计不能超过 255 字）");
+        LocalDateTime now = LocalDateTime.now();
         ap.setOpinion(opinion);
+        ap.setDecidedAt(now);
+        ap.setUpdatedAt(now);
         approvalMapper.updateById(ap);
         r.setStatus("REJECTED");
         requestMapper.updateById(r);
@@ -250,7 +263,7 @@ public class AdminTransferService {
         Map<String, String> names = userNames();
         List<ApprovalVo> vos = all.stream().map(a -> new ApprovalVo(a.getId(), a.getLevel(), a.getApproveRole(),
                 a.getApproverId(), a.getApproverId() == null ? null : names.get(a.getApproverId()),
-                a.getResult(), a.getOpinion(), TimeUtil.fmt(a.getCreatedAt()))).toList();
+                a.getResult(), a.getOpinion(), fmtApprovalTime(a))).toList();
         return page(vos, page, pageSize);
     }
 
@@ -282,6 +295,7 @@ public class AdminTransferService {
         }
         // 对称出账：先写流水（balance_after 快照），再递减余额，禁止直接改 balance
         long after = balance - r.getAmount();
+        LocalDateTime paidAt = LocalDateTime.now();
         AccountLedger ledger = new AccountLedger();
         ledger.setId(newId("LG"));
         ledger.setAccountId(account.getId());
@@ -290,7 +304,7 @@ public class AdminTransferService {
         ledger.setBalanceAfter(after);
         ledger.setBizType("TRANSFER");
         ledger.setBizNo(r.getRequestNo());
-        ledger.setCreatedAt(LocalDateTime.now());
+        ledger.setCreatedAt(paidAt);
         ledgerMapper.insert(ledger);
         account.setBalance(after);
         accountMapper.updateById(account);
@@ -298,6 +312,7 @@ public class AdminTransferService {
         String receiptNo = "RC-" + r.getRequestNo();
         r.setReceiptNo(receiptNo);
         r.setStatus("PAID");
+        r.setPaidAt(paidAt);
         requestMapper.updateById(r);
         auditService.record("TRANSFER_PAY_SUCCESS", "transfer_request", id,
                 Map.of("receiptNo", receiptNo, "requestNo", r.getRequestNo(), "payeeName", r.getPayeeName(),
@@ -343,7 +358,7 @@ public class AdminTransferService {
         Account acc = accountMapper.selectById(r.getFromAccountId());
         return new TransferReceiptVo(r.getReceiptNo(), r.getRequestNo(), r.getPayeeName(), r.getPayeeAccount(),
                 r.getBizType(), r.getAmount(), acc == null ? null : acc.getName(),
-                TimeUtil.fmt(r.getCreatedAt()), operatorName, batchNo);
+                fmtPaidAt(r), operatorName, batchNo);
     }
 
     /** F11 失败重试：校验 APPROVED 且未出账，受次数上限约束，成功后置 PAID。 */
@@ -375,10 +390,9 @@ public class AdminTransferService {
         List<TransferRequest> all = requestMapper.selectList(new LambdaQueryWrapper<TransferRequest>()
                 .eq(TransferRequest::getTenantId, tenant)
                 .orderByDesc(TransferRequest::getCreatedAt));
-        String myRole = currentRole();
-        String myId = AuthContext.require().getId();
+        StoreStaff me = AuthContext.require();
         List<TransferDetailVo> vos = all.stream().map(this::detail)
-                .filter(v -> statusMatches(v, status, myRole, myId))
+                .filter(v -> statusMatches(v, status, me))
                 .toList();
         return page(vos, page, pageSize);
     }
@@ -440,11 +454,17 @@ public class AdminTransferService {
 
     /** 生成 UTF-8 BOM CSV（字段转义防逗号/引号串列）。 */
     private String buildCsv(List<TransferDetailVo> rows) {
-        StringBuilder sb = new StringBuilder("\ufeff单号,收款方,收款账户,业务类型,金额(元),审批状态,执行状态,完成时间\n");
+        StringBuilder sb = new StringBuilder("\ufeff单号,收款方,收款账户,业务类型,金额(元),审批状态,执行状态,发起人,审批人,完成时间\n");
         for (TransferDetailVo v : rows) {
+            String approvers = v.approvals() == null ? "" : v.approvals().stream()
+                    .map(a -> "L" + a.level() + ":" + (notBlank(a.approverName()) ? a.approverName()
+                            : (notBlank(a.approverId()) ? a.approverId() : "—")) + "(" + a.result() + ")")
+                    .collect(Collectors.joining("/"));
+            String creator = notBlank(v.creatorName()) ? v.creatorName() : (v.creatorId() == null ? "" : v.creatorId());
             sb.append(csv(v.requestNo())).append(',').append(csv(v.payeeName())).append(',').append(csv(v.payeeAccount()))
                     .append(',').append(csv(v.bizType())).append(',').append(yuan(v.amount()))
                     .append(',').append(csv(v.statusLabel())).append(',').append(csv(v.execStatusLabel()))
+                    .append(',').append(csv(creator)).append(',').append(csv(approvers))
                     .append(',').append(v.paidAt() == null ? "" : v.paidAt()).append('\n');
         }
         return sb.toString();
@@ -566,20 +586,27 @@ public class AdminTransferService {
 
     private void checkR1AndR2(TransferRequest r, StoreStaff me) {
         if (me.getId().equals(r.getCreatorId())) throw new BizException(ErrorCode.BAD_REQUEST, "R1：不可审批自己发起的单据");
-        String myRole = currentRole();
-        // 从该单当前级审批记录读角色（含配置覆盖），无记录回退默认字典
+        // 从该单当前级审批配置/记录读角色（配置覆盖优先）；多角色用户按角色集合包含判断
         String expected = currentApprovalRole(r);
-        if (!myRole.equals(expected))
-            throw new BizException(ErrorCode.NO_PERMISSION, "R2：仅当前级审批角色可操作");
+        if (!hasRole(me, expected))
+            throw new BizException(ErrorCode.NO_PERMISSION, "R2：仅当前级审批角色可操作（需要 " + expected + "）");
     }
 
-    /** 当前级应有审批角色：优先取审批记录 approve_role，回退默认字典。 */
+    /** 当前级应有审批角色：优先取已发布审批流配置，其次审批记录快照，最后默认字典。 */
     private String currentApprovalRole(TransferRequest r) {
+        Integer level = r.getCurrentLevel();
+        Map<Integer, String> configured = configuredSteps(currentTenant());
+        if (level != null && configured.containsKey(level)) return configured.get(level);
         List<TransferApproval> aps = approvalMapper.selectList(new LambdaQueryWrapper<TransferApproval>()
                 .eq(TransferApproval::getRequestId, r.getId())
-                .eq(TransferApproval::getLevel, r.getCurrentLevel()));
+                .eq(TransferApproval::getLevel, level));
         if (!aps.isEmpty() && notBlank(aps.get(0).getApproveRole())) return aps.get(0).getApproveRole();
-        return LEVEL_ROLE.getOrDefault(r.getCurrentLevel(), "FINANCE_DIRECTOR");
+        return LEVEL_ROLE.getOrDefault(level, "FINANCE_DIRECTOR");
+    }
+
+    /** 角色集合包含判断（兼容多角色账号，不依赖 roleCodes 顺序）。 */
+    private static boolean hasRole(StoreStaff staff, String role) {
+        return staff != null && role != null && staff.getRoleCodes() != null && staff.getRoleCodes().contains(role);
     }
 
     /** 执行出账不要求 R2 当前级，但要求审批人≠发起人（R1），且具备审批权限。 */
@@ -666,7 +693,7 @@ public class AdminTransferService {
         Map<String, String> names = userNames();
         List<ApprovalVo> avos = aps.stream().map(a -> new ApprovalVo(a.getId(), a.getLevel(), a.getApproveRole(),
                 a.getApproverId(), a.getApproverId() == null ? null : names.get(a.getApproverId()),
-                a.getResult(), a.getOpinion(), TimeUtil.fmt(a.getCreatedAt()))).toList();
+                a.getResult(), a.getOpinion(), fmtApprovalTime(a))).toList();
         String statusLabel = switch (r.getStatus() == null ? "PENDING" : r.getStatus()) {
             case "APPROVED" -> "审批通过";
             case "REJECTED" -> "已驳回";
@@ -690,14 +717,15 @@ public class AdminTransferService {
                 acc == null ? null : acc.getName(), r.getCreatorId(), names.get(r.getCreatorId()),
                 r.getCurrentLevel(), r.getMaxLevel(), r.getStatus(), statusLabel, exec, execLabel,
                 r.getReceiptNo(), TimeUtil.fmt(r.getCreatedAt()),
-                "PAID".equals(r.getStatus()) ? TimeUtil.fmt(r.getCreatedAt()) : null, avos);
+                "PAID".equals(r.getStatus()) ? fmtPaidAt(r) : null, avos);
     }
 
-    /** 六态中文标签匹配（与任务卡 §四映射一致）；待审批/审批中按当前用户本级区分。 */
-    private boolean statusMatches(TransferDetailVo v, String status, String myRole, String myId) {
+    /** 六态中文标签匹配（与任务卡 §四映射一致）；待审批/审批中按当前用户角色集合与当前级所需角色判断。 */
+    private boolean statusMatches(TransferDetailVo v, String status, StoreStaff me) {
         if (status == null || status.isBlank() || "ALL".equals(status)) return true;
+        String myId = me.getId() == null ? "" : me.getId();
         boolean minePending = "PENDING".equals(v.status())
-                && myRole.equals(LEVEL_ROLE.get(v.currentLevel()))
+                && hasRole(me, approvalRoleOf(v))
                 && !myId.equals(v.creatorId());
         return switch (status) {
             case "待审批" -> minePending;
@@ -709,9 +737,52 @@ public class AdminTransferService {
         };
     }
 
+    /** 列表详情当前级审批角色：优先已发布审批流配置，其次审批记录快照，最后默认字典。 */
+    private String approvalRoleOf(TransferDetailVo v) {
+        Integer level = v.currentLevel();
+        Map<Integer, String> cfg = configuredSteps(currentTenant());
+        if (level != null && cfg.containsKey(level)) return cfg.get(level);
+        if (v.approvals() != null) {
+            for (ApprovalVo a : v.approvals()) {
+                if (level != null && level.equals(a.level()) && notBlank(a.approveRole())) return a.approveRole();
+            }
+        }
+        return LEVEL_ROLE.getOrDefault(level, "FINANCE_DIRECTOR");
+    }
+
+    /** 审批节点展示时间：真实处理时间优先，历史空值回退预生成 created_at。 */
+    private static String fmtApprovalTime(TransferApproval a) {
+        return TimeUtil.fmt(a.getDecidedAt() != null ? a.getDecidedAt() : a.getCreatedAt());
+    }
+
+    /** 出账时间：真实 paid_at 优先，历史空值回退 createdAt。 */
+    private static String fmtPaidAt(TransferRequest r) {
+        return TimeUtil.fmt(r.getPaidAt() != null ? r.getPaidAt() : r.getCreatedAt());
+    }
+
+    /** 按租户安全查询 sys_user / store_members 姓名（仅姓名/账号，不含手机号；显式 tenant_id 防跨租户）。 */
     private Map<String, String> userNames() {
-        // 用户名不跨模块查询 sys_user（避免越权），仅用 id 兜底；展示层 id 即可
-        return Map.of();
+        String tenant = currentTenant();
+        Map<String, String> names = new LinkedHashMap<>();
+        sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>().eq(SysUser::getTenantId, tenant))
+                .forEach(u -> {
+                    String name = notBlank(u.getRealName()) ? u.getRealName() : u.getUsername();
+                    if (notBlank(name)) names.put(u.getId(), name);
+                });
+        // store_members 仅关联 user_id，姓名真源在 sys_user；按租户遍历成员确保仅本租户账号参与回填
+        storeMemberMapper.selectList(new LambdaQueryWrapper<StoreMember>().eq(StoreMember::getTenantId, tenant))
+                .forEach(m -> {
+                    if (m.getUserId() != null && !names.containsKey(m.getUserId())) {
+                        SysUser u = sysUserMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                                .eq(SysUser::getId, m.getUserId())
+                                .eq(SysUser::getTenantId, tenant));
+                        if (u != null) {
+                            String name = notBlank(u.getRealName()) ? u.getRealName() : u.getUsername();
+                            if (notBlank(name)) names.put(u.getId(), name);
+                        }
+                    }
+                });
+        return names;
     }
 
     private <T> PageVo<T> page(List<T> all, Integer page, Integer pageSize) {
@@ -723,10 +794,6 @@ public class AdminTransferService {
     }
 
     private String currentTenant() { return AuthContext.require().getTenantId(); }
-    private String currentRole() {
-        List<String> roles = AuthContext.require().getRoleCodes();
-        return roles == null || roles.isEmpty() ? "" : roles.get(0);
-    }
     private String newRequestNo(String tenant) {
         return "TR-" + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"))
                 + "-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();

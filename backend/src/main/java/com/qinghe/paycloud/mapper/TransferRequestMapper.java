@@ -17,7 +17,7 @@ public interface TransferRequestMapper extends BaseMapper<TransferRequest> {
     @Select("SELECT id, tenant_id AS tenantId, request_no AS requestNo, payee_name AS payeeName, "
             + "payee_account AS payeeAccount, biz_type AS bizType, amount, purpose, "
             + "from_account_id AS fromAccountId, creator_id AS creatorId, current_level AS currentLevel, "
-            + "max_level AS maxLevel, status, receipt_no AS receiptNo, created_at AS createdAt "
+            + "max_level AS maxLevel, status, receipt_no AS receiptNo, paid_at AS paidAt, created_at AS createdAt "
             + "FROM transfer_requests WHERE id = #{id} AND tenant_id = #{tenantId} FOR UPDATE")
     TransferRequest selectForUpdate(@Param("id") String id, @Param("tenantId") String tenantId);
 }

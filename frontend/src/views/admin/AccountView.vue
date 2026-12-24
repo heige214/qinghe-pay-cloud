@@ -200,11 +200,13 @@
     </template>
 
     <!-- 按订单手动执行分账（自动触发故障时的兜底入口） -->
-    <el-dialog v-model="executeDialog" title="按订单执行分账" width="440px">
+    <el-dialog v-model="executeDialog" title="按订单执行分账" width="460px">
       <el-form label-width="100px">
         <el-form-item label="订单 ID"><el-input v-model="executeForm.orderId" placeholder="如：omx..." /></el-form-item>
-        <el-form-item label="分账金额(分)"><el-input v-model.number="executeForm.amount" type="number" min="0" /></el-form-item>
       </el-form>
+      <p class="execute-hint">
+        分账金额由服务端按订单实付金额扣除已退款金额自动计算，不接受手工填写；仅支付成功（SUCCESS）或部分退款（PARTIAL_REFUNDED）且未全额退款的订单可分账，待支付/已关闭/已全额退款订单会被拒绝。
+      </p>
       <template #footer>
         <button type="button" class="btn ghost" @click="executeDialog = false">取消</button>
         <button type="button" class="btn primary" @click="submitExecute">执行分账</button>
@@ -323,7 +325,7 @@ const accountTypes = [
 const accountDialog = ref(false)
 const accountForm = reactive({ name: '', type: 'PROFIT', parentId: '', ownerId: '' })
 const executeDialog = ref(false)
-const executeForm = reactive({ orderId: '', amount: 0 })
+const executeForm = reactive({ orderId: '' })
 
 const displayRecords = computed(() => showAllRecords.value ? records.value : records.value.slice(0, 8))
 
@@ -470,14 +472,12 @@ async function submitAccount() {
 }
 function openExecuteDialog() {
   executeForm.orderId = ''
-  executeForm.amount = 0
   executeDialog.value = true
 }
 async function submitExecute() {
   if (!executeForm.orderId.trim()) { ElMessage.warning('请填写订单 ID'); return }
-  if (executeForm.amount <= 0) { ElMessage.warning('分账金额必须大于 0'); return }
   try {
-    await executeSplit({ orderId: executeForm.orderId.trim(), amount: Number(executeForm.amount) })
+    await executeSplit({ orderId: executeForm.orderId.trim() })
     ElMessage.success('分账执行完成')
     executeDialog.value = false
     records.value = (await listRecords({ page: 1, pageSize: 50 })).list
@@ -607,4 +607,6 @@ onMounted(load)
 .link-btn { border: none; background: none; color: var(--cinnabar); cursor: pointer; font-size: 12px; padding: 0 4px; }
 .link-btn.danger { color: var(--cinnabar-deep); }
 .muted { color: var(--ink-faint); }
+.execute-hint { margin: 0 0 10px; padding: 8px 10px; font-size: 12px; line-height: 1.6; color: var(--ink-soft);
+  background: rgba(178, 58, 46, 0.05); border: 1px dashed var(--line-strong); border-radius: 4px; }
 </style>
